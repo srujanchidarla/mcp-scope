@@ -16,6 +16,7 @@ When an agent's tool call goes wrong, you usually can't see what was actually se
 - **Protocol at a glance.** The negotiated protocol version is shown in the header, and the `--log` file path when one is set.
 - **Server stderr** in the same timeline, and still passed through to your host's logs.
 - **Filter, deep-link, export.** Filter by method, tool name or payload text; copy a `#123` link to a message; export the session as JSONL to attach to a bug report.
+- **Open recordings.** `mcp-scope view bug.jsonl` shows an export or `--log` file in the same timeline and Tools view, so whoever receives a bug report sees exactly what you saw. You can also drop a file on any open mcp-scope page, or use **Open .jsonl**.
 - **Zero dependencies.** Only Node built-ins, so `npx` starts it instantly. The UI binds to `127.0.0.1` and rejects non-localhost `Host` headers.
 
 ## Quick start
@@ -101,15 +102,27 @@ args = ["-y", "mcp-scope", "--", "npx", "-y", "@modelcontextprotocol/server-ever
 
 **Already have `env` or `cwd` set for the server?** Keep them as they are. `mcp-scope` passes its environment and working directory to the wrapped server unchanged.
 
+## Viewing a recording
+
+Export a session from the UI (**Export .jsonl**), or record one with `--log`, then open it later, on any machine:
+
+```bash
+npx mcp-scope view mcp-scope-server-everything-2026-12-07.jsonl
+# mcp-scope: 54 messages from mcp-scope-server-everything-2026-12-07.jsonl → http://localhost:7337
+```
+
+`view` rebuilds every link from the recorded messages (pairing, latency from the original timestamps, input-required retries, progress), so files from older versions get the newer views too. Dropping a file on an open page uses the links saved in the file.
+
 ## Options
 
 ```
 mcp-scope [options] -- <command> [args...]
 mcp-scope ls
+mcp-scope view [-p <n>] [-n <name>] [--open] <file.jsonl>
 
   -p, --port <n>     preferred UI port (default 7337; the next free one is used if taken)
   -n, --name <name>  label shown in the UI and in `ls` (default: guessed from the command)
-  -l, --log <file>   also append every message to a JSONL file
+  -l, --log <file>   also append every message to a JSONL file (open it later with `view`)
       --open         open the UI in your browser on start
   -q, --quiet        don't print the UI URL to stderr
 ```
@@ -146,7 +159,7 @@ Traffic often contains file contents, API responses and tokens. `mcp-scope` neve
 - [ ] Streamable HTTP transport (as a reverse proxy)
 - [ ] One dashboard for all running sessions
 - [ ] Replay a recorded request against the server
-- [ ] Open an exported `.jsonl` in the UI offline
+- [x] Open an exported `.jsonl` in the UI offline
 - [x] Tools tab: schemas from `tools/list`, call counts and error rates per tool
 
 ## Development

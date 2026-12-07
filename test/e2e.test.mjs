@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync } from "node:fs";
+import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -128,4 +128,50 @@ test("fails cleanly when the server command doesn't exist", { timeout: 20000 }, 
   if (process.platform === "win32") assert.notEqual(code, 0);
   else assert.equal(code, 127);
   assert.equal(out, "", "nothing but protocol ever goes to stdout");
+});
+
+test("view serves a recording: a --log file re-opened after the session ends", { timeout: 20000 }, async (t) => {
+  // Record a short session through the real CLI.
+  const scope = startScope();
+  t.after(() => scope.child.kill());
+  scope.send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } } });
+  scope.send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "slow", arguments: {}, _meta: { progressToken: "p" } } });
+  await scope.waitFor((m) => m.id === 2);
+  const exited = new Promise((r) => scope.child.on("exit", r));
+  scope.child.stdin.end();
+  await exited;
+
+  const viewer = spawn(process.execPath, [CLI, "view", "--port", "0", scope.logFile], { stdio: ["ignore", "pipe", "pipe"] });
+  t.after(() => viewer.kill());
+  let err = "";
+  const url = await new Promise((resolve) => viewer.stderr.on("data", (d) => {
+    err += d;
+    const m = err.match(/→ (http:\/\/localhost:\d+)/);
+    if (m) resolve(m[1]);
+  }));
+  assert.match(err, /\d+ messages from traffic\.jsonl/);
+  const { meta, messages } = await (await fetch(url + "/api/messages")).json();
+  assert.equal(meta.status, "recorded");
+  assert.equal(meta.name, "traffic");
+  const call = messages.find((m) => m.kind === "request" && m.id === 2);
+  assert.deepEqual(messages.filter((m) => m.method === "notifications/progress").map((m) => m.parent), [call.seq, call.seq]);
+  assert.ok(messages.some((m) => m.kind === "response" && m.method === "initialize"));
+});
+
+test("view fails cleanly on a missing or empty file", { timeout: 20000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-scope-view-"));
+  const run = (file) => new Promise((resolve) => {
+    const c = spawn(process.execPath, [CLI, "view", "--port", "0", file], { stdio: ["ignore", "pipe", "pipe"] });
+    let err = "";
+    c.stderr.on("data", (d) => (err += d));
+    c.on("exit", (code) => resolve({ code, err }));
+  });
+  const missing = await run(join(dir, "nope.jsonl"));
+  assert.equal(missing.code, 2);
+  assert.match(missing.err, /can't read/);
+  const empty = join(dir, "empty.jsonl");
+  writeFileSync(empty, "\n");
+  const none = await run(empty);
+  assert.equal(none.code, 2);
+  assert.match(none.err, /no recorded messages/);
 });

@@ -7,7 +7,8 @@ export interface SessionMeta {
   name: string;
   command: string;
   startedAt: number;
-  status: "running" | "exited";
+  /** "recorded": a file opened with `mcp-scope view`, not a live server. */
+  status: "running" | "exited" | "recorded";
   exitCode?: number | null;
   /** Absolute path of the --log file, if any. */
   logFile?: string;

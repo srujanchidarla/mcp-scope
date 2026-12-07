@@ -27,6 +27,12 @@
   .pill.running { color: var(--out); border-color: color-mix(in srgb, var(--out) 40%, transparent); }
   .pill.exited { color: var(--err); border-color: color-mix(in srgb, var(--err) 40%, transparent); }
   .pill.offline { color: var(--dim); border-color: var(--line); }
+  .pill.recorded { color: var(--note); border-color: color-mix(in srgb, var(--note) 40%, transparent); }
+  #drop { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; z-index: 10;
+    background: color-mix(in srgb, var(--bg) 82%, transparent); border: 2px dashed var(--in);
+    font-size: 15px; color: var(--text); pointer-events: none; }
+  body.dragging #drop { display: flex; }
+  .loadmsg { color: var(--warn); font-size: 12px; }
   .pill.proto { color: var(--in); border-color: color-mix(in srgb, var(--in) 40%, transparent); font-family: var(--mono); }
   .logf { font-family: var(--mono); font-size: 11.5px; color: var(--dim); white-space: nowrap;
     overflow: hidden; text-overflow: ellipsis; max-width: 30%; }
@@ -129,8 +135,11 @@
   <label class="tog tl-only"><input type="checkbox" id="show-stderr" checked> stderr</label>
   <label class="tog tl-only"><input type="checkbox" id="follow" checked> follow</label>
   <button id="clear" title="Hide everything recorded so far (the server keeps it for export)">Clear</button>
-  <a class="btn" href="/api/export" download>Export .jsonl</a>
+  <a class="btn" id="export" href="/api/export" download>Export .jsonl</a>
+  <button id="open" title="View an exported or --log .jsonl file (or drop one on the page)">Open .jsonl</button>
+  <input type="file" id="open-file" accept=".jsonl,.json,.ndjson,.log,application/x-ndjson" hidden>
 </div>
+<div id="drop">Drop a .jsonl export or --log file to view it</div>
 <main>
   <div id="list"></div>
   <div id="detail"></div>
@@ -481,6 +490,7 @@
     document.title = "mcp-scope · " + meta.name;
     const st = $("status");
     if (meta.status === "running") { st.className = "pill running"; st.textContent = "running"; }
+    else if (meta.status === "recorded") { st.className = "pill recorded"; st.textContent = "recorded"; st.title = "A recording, not a live server"; }
     else { st.className = "pill exited"; st.textContent = "exited" + (meta.exitCode != null ? " (" + meta.exitCode + ")" : ""); }
   }
 
@@ -625,8 +635,9 @@
   let statsQueued = false;
   const queueStats = () => { if (!statsQueued) { statsQueued = true; requestAnimationFrame(() => { statsQueued = false; renderStats(); }); } };
 
+  let es = null;
   function connect() {
-    const es = new EventSource("/events");
+    es = new EventSource("/events");
     es.addEventListener("meta", (e) => setMeta(JSON.parse(e.data)));
     es.addEventListener("backlog", (e) => {
       bySeq.clear(); order = [];
@@ -655,9 +666,89 @@
     });
     es.onerror = () => {
       const st = $("status");
-      if (!st.classList.contains("exited")) { st.className = "pill offline"; st.textContent = "offline"; }
+      if (!st.classList.contains("exited") && !st.classList.contains("recorded")) { st.className = "pill offline"; st.textContent = "offline"; }
     };
   }
+
+  // ---- open a recording in the browser -----------------------------------
+  /**
+   * Show a .jsonl export or --log file instead of the live session. Messages
+   * keep the links recorded in the file; `mcp-scope view` re-derives them,
+   * which also fills in links that files from older versions lack.
+   */
+  function loadFile(file) {
+    file.text().then((text) => {
+      const msgs = [];
+      let skipped = 0;
+      for (const raw of text.split("\n")) {
+        const line = raw.trim();
+        if (!line) continue;
+        try {
+          const m = JSON.parse(line);
+          if (m && typeof m === "object" && typeof m.seq === "number" && typeof m.kind === "string" && "dir" in m) msgs.push(m);
+          else skipped++;
+        } catch { skipped++; }
+      }
+      if (!msgs.length) { alert(file.name + " has no recorded messages. Is it an mcp-scope export or --log file?"); return; }
+      if (es) { es.close(); es = null; }
+      bySeq.clear(); order = [];
+      for (const m of msgs) { bySeq.set(m.seq, m); order.push(m.seq); }
+      order.sort((a, b) => a - b);
+      relink();
+      hiddenBefore = 0; selected = null; selectedTool = null; protocol = null; $("proto").hidden = true;
+      for (const s of order) noteProtocol(bySeq.get(s));
+      $("logf").hidden = true;
+      setMeta({ name: file.name.replace(/\.(jsonl|ndjson|json|log)$/i, ""), command: file.name + (skipped ? "  (" + skipped + " lines skipped)" : ""), status: "recorded" });
+      // The server's export is the live session, not this file.
+      $("export").hidden = true;
+      history.replaceState(null, "", location.pathname + (view === "tools" ? "?view=tools" : ""));
+      renderList(); renderStats(); renderDetail();
+      list.scrollTop = 0;
+    });
+  }
+  /**
+   * A --log file is written as messages arrive, so a request is saved before its
+   * response exists and lacks the back-links set later (pair, continuedBy,
+   * children, progress). Rebuild them from the forward links every file has.
+   */
+  function relink() {
+    for (const s of order) {
+      const m = bySeq.get(s);
+      if (m.kind === "request") { delete m.children; delete m.progress; }
+    }
+    for (const s of order) {
+      const m = bySeq.get(s);
+      const target = (k) => m[k] != null ? bySeq.get(m[k]) : null;
+      const req = (m.kind === "response" || m.kind === "error") && target("pair");
+      if (req && req.kind === "request") req.pair = m.seq;
+      const asked = m.kind === "request" && target("continues");
+      if (asked) asked.continuedBy = m.seq;
+      const parent = m.kind === "notification" && target("parent");
+      if (parent) {
+        parent.children = (parent.children || 0) + 1;
+        const p = progressOf(m);
+        if (p && typeof p.progress === "number") {
+          parent.progress = { progress: p.progress };
+          if (typeof p.total === "number") parent.progress.total = p.total;
+          if (typeof p.message === "string") parent.progress.message = p.message;
+        }
+      }
+    }
+  }
+
+  $("open").onclick = () => $("open-file").click();
+  $("open-file").onchange = (e) => { const f = e.target.files[0]; if (f) loadFile(f); e.target.value = ""; };
+  let dragDepth = 0;
+  const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+  document.addEventListener("dragenter", (e) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth++; document.body.classList.add("dragging"); });
+  document.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+  document.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("dragging"); } });
+  document.addEventListener("drop", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault(); dragDepth = 0; document.body.classList.remove("dragging");
+    const f = e.dataTransfer.files[0];
+    if (f) loadFile(f);
+  });
 
   // ---- interactions -------------------------------------------------------
   detail.addEventListener("click", (e) => {

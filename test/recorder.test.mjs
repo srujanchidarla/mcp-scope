@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Recorder, lineSplitter } from "../dist/recorder.js";
+import { Recorder, lineSplitter, loadRecording } from "../dist/recorder.js";
 import { guessName, parseArgs } from "../dist/args.js";
 
 test("classifies requests, responses, errors and notifications, and pairs them", () => {
@@ -115,6 +115,29 @@ test("links subscription notifications to their subscriptions/listen request", (
   assert.equal(listen.progress, undefined);
 });
 
+test("loadRecording replays a file with its timestamps and re-derives every link", () => {
+  // A v0.1-style recording: no continues / parent / progress fields, out of date seqs.
+  const rows = [
+    { seq: 40, ts: 1000, dir: "in", kind: "request", payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "slow", _meta: { progressToken: "p" } } } },
+    { seq: 41, ts: 1500, dir: "out", kind: "notification", payload: { jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: "p", progress: 1, total: 1 } } },
+    { seq: 42, ts: 2250, dir: "out", kind: "response", payload: { jsonrpc: "2.0", id: 1, result: { resultType: "input_required", inputRequests: { roots: { method: "roots/list" } } } } },
+    { seq: 43, ts: 3000, dir: "in", kind: "request", payload: { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "slow", inputResponses: { roots: { roots: [] } } } } },
+    { seq: 44, ts: 3100, dir: "stderr", kind: "stderr", payload: "log line" },
+    { seq: 45, ts: 3200, dir: "out", kind: "invalid", payload: "Starting server..." },
+  ];
+  const text = rows.map((r) => JSON.stringify(r)).join("\n") + "\n\nnot json\n" + JSON.stringify({ hello: 1 }) + "\n";
+  const { recorder, skipped } = loadRecording(text);
+  const [req, prog, asked, retry, err, invalid] = recorder.messages;
+  assert.equal(skipped, 2);
+  assert.equal(recorder.messages.length, 6);
+  assert.deepEqual(recorder.messages.map((m) => m.ts), [1000, 1500, 2250, 3000, 3100, 3200], "original times kept");
+  assert.equal(asked.latencyMs, 1250, "latency from recorded times, not replay time");
+  assert.equal(prog.parent, req.seq);
+  assert.equal(retry.continues, asked.seq);
+  assert.equal(err.kind, "stderr");
+  assert.equal(invalid.kind, "invalid");
+});
+
 test("records batches element by element and flags non-JSON lines", () => {
   const r = new Recorder();
   r.line("in", JSON.stringify([
@@ -163,4 +186,6 @@ test("parseArgs separates mcp-scope options from the wrapped command", () => {
   assert.equal(o2.command, "node");
   assert.equal(parseArgs([]), "help");
   assert.equal(parseArgs(["ls"]), "ls");
+  assert.deepEqual(parseArgs(["view", "-p", "0", "--open", "rec.jsonl"]),
+    { view: "rec.jsonl", port: 0, name: undefined, open: true, quiet: false });
 });
