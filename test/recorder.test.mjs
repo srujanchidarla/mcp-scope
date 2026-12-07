@@ -37,6 +37,45 @@ test("server-to-host requests (sampling, elicitation) pair with host responses",
   assert.equal(listRes.method, "tools/list");
 });
 
+test("links an input_required result to the retry that answers it", () => {
+  const r = new Recorder();
+  const call = (id, extra = {}) => JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "ask", arguments: {}, ...extra } });
+  r.line("in", call(1));
+  r.line("out", JSON.stringify({ jsonrpc: "2.0", id: 1, result: {
+    resultType: "input_required", inputRequests: { form: { method: "elicitation/create", params: {} } } } }));
+  // An unrelated call in between must not be linked.
+  r.line("in", JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "echo" } }));
+  r.line("in", call(3, { inputResponses: { form: { action: "decline" } } }));
+  r.line("out", JSON.stringify({ jsonrpc: "2.0", id: 3, result: { content: [], resultType: "complete" } }));
+
+  const [, asked, echo, retry] = r.messages;
+  assert.equal(retry.continues, asked.seq);
+  assert.equal(asked.continuedBy, retry.seq);
+  assert.equal(echo.continues, undefined);
+  assert.equal(asked.kind, "response", "input_required is a normal response, not an error");
+});
+
+test("input_required linking respects tool name, requestState and asked keys", () => {
+  const r = new Recorder();
+  const call = (id, name, extra = {}) => r.line("in", JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, ...extra } }));
+  const ask = (id, extra = {}) => r.line("out", JSON.stringify({ jsonrpc: "2.0", id, result: {
+    resultType: "input_required", inputRequests: { roots: { method: "roots/list" } }, ...extra } }));
+  call(1, "a"); ask(1, { requestState: "s1" });
+  call(2, "a"); ask(2, { requestState: "s2" });
+  call(3, "b"); ask(3);
+  // Wrong tool name, wrong key: no link.
+  call(4, "b", { inputResponses: { form: {} } });
+  // Matches by requestState even though a newer candidate exists.
+  call(5, "a", { inputResponses: { roots: { roots: [] } }, requestState: "s1" });
+  call(6, "b", { inputResponses: { roots: { roots: [] } } });
+  const req = (id) => r.messages.find((m) => m.kind === "request" && m.id === id);
+  const res = (id) => r.messages.find((m) => m.kind === "response" && m.id === id);
+  assert.equal(req(4).continues, undefined);
+  assert.equal(req(5).continues, res(1).seq);
+  assert.equal(req(6).continues, res(3).seq);
+  assert.equal(res(2).continuedBy, undefined);
+});
+
 test("records batches element by element and flags non-JSON lines", () => {
   const r = new Recorder();
   r.line("in", JSON.stringify([

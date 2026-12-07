@@ -8,6 +8,8 @@ When an agent's tool call goes wrong, you usually can't see what was actually se
 
 - **Works with every host and every server.** You put it in front of the server command; nothing else changes.
 - **Request/response pairing** with latency, including server-to-host requests (sampling, elicitation).
+- **Multi round-trip requests** (protocol 2026-07-28). A result with `resultType: "input_required"` is marked *needs input*, and the retry that carries `inputResponses` is linked to it, so an elicitation or roots exchange reads as one conversation instead of two unrelated calls.
+- **Readable payloads.** `_meta` objects (client and server info, capabilities, icons) start folded to one line; click to expand. Copy always gives the full JSON.
 - **Errors stand out.** JSON-RPC errors, tool results with `isError: true`, and non-JSON output on stdout (a common cause of "server disconnected") are highlighted.
 - **Server stderr** in the same timeline, and still passed through to your host's logs.
 - **Filter, deep-link, export.** Filter by method, tool name or payload text; copy a `#123` link to a message; export the session as JSONL to attach to a bug report.
@@ -123,7 +125,7 @@ In the UI: <kbd>/</kbd> focuses the filter, <kbd>↑</kbd>/<kbd>↓</kbd> (or <k
              recorder ──SSE──▶ browser UI (127.0.0.1)
 ```
 
-The host starts `mcp-scope` as if it were the server. `mcp-scope` starts the real server and forwards bytes in both directions without changing them. A copy of each newline-delimited JSON-RPC message is classified (request, response, error, notification), paired by `id` and direction, and streamed to the UI. Only the server's own output is ever written to stdout. `mcp-scope`'s messages go to stderr, so the host never sees anything extra on the protocol channel.
+The host starts `mcp-scope` as if it were the server. `mcp-scope` starts the real server and forwards bytes in both directions without changing them. A copy of each newline-delimited JSON-RPC message is classified (request, response, error, notification), paired by `id` and direction, and streamed to the UI. A retry with `inputResponses` is linked to the `input_required` result it answers by method, tool name, `requestState` and the names of the requests it answers; the links appear as `continues` / `continuedBy` in `/api/messages` and in exports. Only the server's own output is ever written to stdout. `mcp-scope`'s messages go to stderr, so the host never sees anything extra on the protocol channel.
 
 Running sessions are registered in `~/.mcp-scope/sessions/` (override with `MCP_SCOPE_HOME`) so that `ls` can find them. The last 5,000 messages are kept in memory; use `--log` to keep everything.
 
