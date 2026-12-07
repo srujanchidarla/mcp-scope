@@ -1,0 +1,102 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtempSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+
+const CLI = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+const FAKE = fileURLToPath(new URL("./fixtures/fake-server.mjs", import.meta.url));
+
+/** Runs the real CLI around the fake server, the way a host would. */
+function startScope() {
+  const home = mkdtempSync(join(tmpdir(), "mcp-scope-test-"));
+  const child = spawn(process.execPath, [CLI, "--port", "0", "--", process.execPath, FAKE], {
+    stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, MCP_SCOPE_HOME: home },
+  });
+  const responses = [];
+  const waiters = [];
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    responses.push(JSON.parse(line)); // stdout must be pure JSON-RPC
+    waiters.splice(0).forEach((w) => w());
+  });
+  let stderr = "";
+  const urlReady = new Promise((resolve) => {
+    child.stderr.on("data", (d) => {
+      stderr += d;
+      const m = stderr.match(/→ (http:\/\/localhost:\d+)/);
+      if (m) resolve(m[1]);
+    });
+  });
+  const waitFor = async (pred) => {
+    while (!responses.some(pred)) await new Promise((r) => waiters.push(r));
+    return responses.find(pred);
+  };
+  const send = (msg) => child.stdin.write(JSON.stringify(msg) + "\n");
+  return { child, home, send, waitFor, urlReady, stderr: () => stderr };
+}
+
+test("passes traffic through untouched and records it for the UI", { timeout: 20000 }, async (t) => {
+  const scope = startScope();
+  t.after(() => scope.child.kill());
+  const url = await scope.urlReady;
+
+  scope.send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } } });
+  const init = await scope.waitFor((m) => m.id === 1);
+  assert.equal(init.result.serverInfo.name, "fake");
+
+  scope.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+  scope.send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "echo", arguments: { x: 1 } } });
+  scope.send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "missing" } });
+  const echo = await scope.waitFor((m) => m.id === 2);
+  assert.equal(echo.result.content[0].text, '{"x":1}');
+  await scope.waitFor((m) => m.id === 3);
+
+  // Server stderr still reaches the host's stderr.
+  assert.match(scope.stderr(), /fake-server: ready/);
+
+  // Session is discoverable.
+  assert.equal(readdirSync(join(scope.home)).length, 1);
+
+  const { meta, messages } = await (await fetch(url + "/api/messages")).json();
+  assert.equal(meta.status, "running");
+  const kinds = messages.map((m) => `${m.dir}:${m.kind}:${m.method ?? ""}`);
+  assert.ok(kinds.includes("in:request:initialize"));
+  assert.ok(kinds.includes("out:response:initialize"));
+  assert.ok(kinds.includes("out:notification:notifications/message"));
+  assert.ok(kinds.includes("in:notification:notifications/initialized"));
+  assert.ok(kinds.includes("out:error:tools/call"));
+  assert.ok(kinds.includes("stderr:stderr:"));
+
+  // UI page and export are served; non-localhost Host headers are refused.
+  const page = await fetch(url + "/");
+  assert.match(await page.text(), /mcp<span>·<\/span>scope/);
+  const exp = await (await fetch(url + "/api/export")).text();
+  assert.equal(exp.trim().split("\n").length, messages.length);
+  const { request } = await import("node:http");
+  const status = await new Promise((resolve) => {
+    request(url + "/api/messages", { headers: { host: "evil.example:80" } }, (res) => resolve(res.statusCode)).end();
+  });
+  assert.equal(status, 403);
+
+  // Closing stdin (what a host does on shutdown) ends the server and the scope.
+  const exited = new Promise((r) => scope.child.on("exit", r));
+  scope.child.stdin.end();
+  assert.equal(await exited, 0);
+  assert.equal(readdirSync(scope.home).length, 0, "session file removed on exit");
+});
+
+test("exits with 127 when the server command doesn't exist", { timeout: 20000 }, async () => {
+  const child = spawn(process.execPath, [CLI, "--port", "0", "-q", "--", "definitely-not-a-real-command-xyz"], {
+    stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, MCP_SCOPE_HOME: mkdtempSync(join(tmpdir(), "mcp-scope-test-")) },
+  });
+  let out = "";
+  child.stdout.on("data", (d) => (out += d));
+  const code = await new Promise((r) => child.on("exit", r));
+  assert.equal(code, 127);
+  assert.equal(out, "", "nothing but protocol ever goes to stdout");
+});

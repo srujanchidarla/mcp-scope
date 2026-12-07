@@ -1,0 +1,44 @@
+{
+  "name": "mcp-scope",
+  "version": "0.1.0",
+  "description": "See every JSON-RPC message between your AI host (Claude Code, Cursor, VS Code, Claude Desktop) and any MCP server, live in your browser.",
+  "type": "module",
+  "bin": {
+    "mcp-scope": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc && node -e \"require('fs').copyFileSync('src/ui.html','dist/ui.html')\"",
+    "dev": "tsc --watch",
+    "test": "npm run build && node --test test/recorder.test.mjs test/e2e.test.mjs",
+    "prepublishOnly": "npm test"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "debugger",
+    "inspector",
+    "proxy",
+    "json-rpc",
+    "claude",
+    "cursor",
+    "devtools"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/srujanchidarla/mcp-scope.git"
+  },
+  "homepage": "https://github.com/srujanchidarla/mcp-scope#readme"
+}

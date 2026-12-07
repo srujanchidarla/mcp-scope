@@ -1,0 +1,157 @@
+# mcp-scope
+
+**See every message between your AI host and an MCP server, live in your browser.**
+
+<!-- TODO: 15-second GIF here: Claude Code calls a tool, the timeline fills in, click a row, see request + response. -->
+
+When an agent's tool call goes wrong, you usually can't see what was actually sent. Was the tool called at all? With what arguments? Did the server error, or return `isError`? Did it time out? `mcp-scope` sits between the host (Claude Code, Cursor, VS Code, Claude Desktop, Windsurf…) and any stdio MCP server, passes every byte through unchanged, and shows the traffic as a live timeline.
+
+- **Works with every host and every server.** You put it in front of the server command; nothing else changes.
+- **Request/response pairing** with latency, including server-to-host requests (sampling, elicitation).
+- **Errors stand out.** JSON-RPC errors, tool results with `isError: true`, and non-JSON output on stdout (a common cause of "server disconnected") are highlighted.
+- **Server stderr** in the same timeline, and still passed through to your host's logs.
+- **Filter, deep-link, export.** Filter by method, tool name or payload text; copy a `#123` link to a message; export the session as JSONL to attach to a bug report.
+- **Zero dependencies.** Only Node built-ins, so `npx` starts it instantly. The UI binds to `127.0.0.1` and rejects non-localhost `Host` headers.
+
+## Quick start
+
+Put `npx -y mcp-scope --` in front of the server command, then open the URL it prints (or run `npx mcp-scope ls`):
+
+```bash
+npx -y mcp-scope -- npx -y @modelcontextprotocol/server-everything
+# mcp-scope: server-everything → http://localhost:7337
+```
+
+Hosts start MCP servers in the background, so you won't see that line. Run this to find the UI:
+
+```bash
+npx mcp-scope ls
+# server-everything  http://localhost:7337  pid 4120  3m  npx -y @modelcontextprotocol/server-everything
+# github             http://localhost:7338  pid 4121  3m  npx -y @modelcontextprotocol/server-github
+```
+
+Each wrapped server gets its own port, starting at 7337.
+
+## Add it to your host
+
+In each example, the server you already had is `npx -y @modelcontextprotocol/server-everything`. Swap in your own.
+
+### Claude Code
+
+```bash
+claude mcp add everything -- npx -y mcp-scope -- npx -y @modelcontextprotocol/server-everything
+```
+
+### Cursor: `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global)
+
+```json
+{
+  "mcpServers": {
+    "everything": {
+      "command": "npx",
+      "args": ["-y", "mcp-scope", "--", "npx", "-y", "@modelcontextprotocol/server-everything"]
+    }
+  }
+}
+```
+
+### VS Code: `.vscode/mcp.json`
+
+```json
+{
+  "servers": {
+    "everything": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "mcp-scope", "--", "npx", "-y", "@modelcontextprotocol/server-everything"]
+    }
+  }
+}
+```
+
+### Claude Desktop: `claude_desktop_config.json`
+
+```json
+{
+  "mcpServers": {
+    "everything": {
+      "command": "npx",
+      "args": ["-y", "mcp-scope", "--", "npx", "-y", "@modelcontextprotocol/server-everything"]
+    }
+  }
+}
+```
+
+### Windsurf, Gemini CLI, and other hosts that use `mcpServers`
+
+The same `command` / `args` shape as Cursor above.
+
+### Codex CLI: `~/.codex/config.toml`
+
+```toml
+[mcp_servers.everything]
+command = "npx"
+args = ["-y", "mcp-scope", "--", "npx", "-y", "@modelcontextprotocol/server-everything"]
+```
+
+**Already have `env` or `cwd` set for the server?** Keep them as they are. `mcp-scope` passes its environment and working directory to the wrapped server unchanged.
+
+## Options
+
+```
+mcp-scope [options] -- <command> [args...]
+mcp-scope ls
+
+  -p, --port <n>     preferred UI port (default 7337; the next free one is used if taken)
+  -n, --name <name>  label shown in the UI and in `ls` (default: guessed from the command)
+  -l, --log <file>   also append every message to a JSONL file
+      --open         open the UI in your browser on start
+  -q, --quiet        don't print the UI URL to stderr
+```
+
+The `--` is optional when the server command doesn't start with a dash.
+
+In the UI: <kbd>/</kbd> focuses the filter, <kbd>↑</kbd>/<kbd>↓</kbd> (or <kbd>j</kbd>/<kbd>k</kbd>) move through messages, and **jump** in the detail pane goes to the paired request or response.
+
+## How it works
+
+```
+ AI host ──stdin──▶ mcp-scope ──stdin──▶ MCP server
+         ◀─stdout──           ◀─stdout──
+                       │ copy of each line
+                       ▼
+             recorder ──SSE──▶ browser UI (127.0.0.1)
+```
+
+The host starts `mcp-scope` as if it were the server. `mcp-scope` starts the real server and forwards bytes in both directions without changing them. A copy of each newline-delimited JSON-RPC message is classified (request, response, error, notification), paired by `id` and direction, and streamed to the UI. Only the server's own output is ever written to stdout. `mcp-scope`'s messages go to stderr, so the host never sees anything extra on the protocol channel.
+
+Running sessions are registered in `~/.mcp-scope/sessions/` (override with `MCP_SCOPE_HOME`) so that `ls` can find them. The last 5,000 messages are kept in memory; use `--log` to keep everything.
+
+## Privacy
+
+Traffic often contains file contents, API responses and tokens. `mcp-scope` never sends anything anywhere. The UI is served only on `127.0.0.1`, and requests whose `Host` header isn't `localhost` are refused (to block DNS-rebinding attacks). Be careful who you share exported `.jsonl` files with.
+
+## Limits (v0.1)
+
+- stdio servers only. Streamable HTTP / SSE servers are on the roadmap.
+- One UI per wrapped server; a combined dashboard is on the roadmap.
+
+## Roadmap
+
+- [ ] Streamable HTTP transport (as a reverse proxy)
+- [ ] One dashboard for all running sessions
+- [ ] Replay a recorded request against the server
+- [ ] Open an exported `.jsonl` in the UI offline
+- [ ] Tools tab: schemas from `tools/list`, call counts and error rates per tool
+
+## Development
+
+```bash
+npm install
+npm test          # builds, then runs unit + end-to-end tests
+node dist/cli.js -- node test/fixtures/fake-server.mjs
+```
+
+## License
+
+MIT
