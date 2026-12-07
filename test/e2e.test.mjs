@@ -55,6 +55,17 @@ test("passes traffic through untouched and records it for the UI", { timeout: 20
   assert.equal(echo.result.content[0].text, '{"x":1}');
   await scope.waitFor((m) => m.id === 3);
 
+  // A tool that needs input: the retry carries inputResponses and is linked to the ask.
+  scope.send({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "ask", arguments: {} } });
+  const asked = await scope.waitFor((m) => m.id === 4);
+  assert.equal(asked.result.resultType, "input_required");
+  scope.send({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "ask", arguments: {}, inputResponses: { form: { action: "accept", content: { name: "x" } } } } });
+  await scope.waitFor((m) => m.id === 5);
+
+  // Progress notifications are linked to the call that asked for them.
+  scope.send({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "slow", arguments: {}, _meta: { progressToken: "p6" } } });
+  await scope.waitFor((m) => m.id === 6);
+
   // Server stderr still reaches the host's stderr.
   assert.match(scope.stderr(), /fake-server: ready/);
 
@@ -70,6 +81,14 @@ test("passes traffic through untouched and records it for the UI", { timeout: 20
   assert.ok(kinds.includes("in:notification:notifications/initialized"));
   assert.ok(kinds.includes("out:error:tools/call"));
   assert.ok(kinds.includes("stderr:stderr:"));
+  const askRes = messages.find((m) => m.kind === "response" && m.id === 4);
+  const retry = messages.find((m) => m.kind === "request" && m.id === 5);
+  assert.equal(retry.continues, askRes.seq);
+  assert.equal(askRes.continuedBy, retry.seq);
+  const slow = messages.find((m) => m.kind === "request" && m.id === 6);
+  const prog = messages.filter((m) => m.method === "notifications/progress");
+  assert.deepEqual(prog.map((m) => m.parent), [slow.seq, slow.seq]);
+  assert.deepEqual(slow.progress, { progress: 2, total: 2 });
 
   // UI page and export are served; non-localhost Host headers are refused.
   const page = await fetch(url + "/");

@@ -59,6 +59,16 @@
   .k.err { color: var(--err); font-weight: 600; }
   .k.pending { color: var(--warn); }
   .k.note { color: var(--note); }
+  .k.ask { color: var(--warn); }
+  .k.prog { border-radius: 3px; padding: 0 5px;
+    background: linear-gradient(to right, color-mix(in srgb, var(--warn) 28%, transparent) var(--p), transparent var(--p)); }
+  .kids { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 4px 0;
+    font-family: var(--mono); font-size: 12px; }
+  .kid { display: grid; grid-template-columns: 70px 1fr auto; gap: 10px; padding: 3px 14px; cursor: pointer; }
+  .kid:hover { background: var(--hover); }
+  .kid .t { color: var(--faint); } .kid .v { color: var(--note); }
+  .m .retry { color: var(--warn); }
+  .meta .ask { color: var(--warn); }
   .empty { color: var(--dim); padding: 40px 24px; text-align: center; line-height: 1.7; }
   .empty code { font-family: var(--mono); background: var(--row); padding: 2px 6px; border-radius: 4px; color: var(--text); }
 
@@ -73,6 +83,9 @@
   pre { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px;
     font-family: var(--mono); font-size: 12px; line-height: 1.5; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
   .jk { color: #8fb8ff; } .js { color: #a5d6a7; } .jn { color: #f4b678; } .jb { color: #d39bff; } .jz { color: var(--dim); }
+  .fold { color: var(--dim); cursor: pointer; border-radius: 3px; }
+  .fold > .tog { user-select: none; }
+  .fold > .tog:hover { color: var(--text); background: var(--hover); }
 </style>
 </head>
 <body>
@@ -132,15 +145,66 @@
       });
   }
 
+  /**
+   * Like highlight(), but each `_meta` object (protocol bookkeeping: client and
+   * server info, capabilities, icons, progress tokens) starts folded to one line.
+   */
+  function highlightFolded(value) {
+    const metas = [];
+    const swap = (v) => {
+      if (Array.isArray(v)) return v.map(swap);
+      if (!v || typeof v !== "object") return v;
+      const out = {};
+      for (const [k, x] of Object.entries(v)) {
+        if (k === "_meta" && x && typeof x === "object" && !Array.isArray(x) && Object.keys(x).length) {
+          out[k] = "\u0001meta" + metas.length + "\u0001";
+          metas.push(x);
+        } else out[k] = swap(x);
+      }
+      return out;
+    };
+    const shown = swap(value);
+    if (!metas.length) return highlight(value);
+    const json = JSON.stringify(shown, null, 2);
+    // Placeholders use U+0001, which JSON.stringify writes as the text \u0001; only a payload
+    // string holding that exact control-character sequence could be mistaken for one.
+    return highlight(json).replace(/<span class="js">&quot;\\u0001meta(\d+)\\u0001&quot;<\/span>/g, (_, i) => {
+      const meta = metas[Number(i)];
+      const n = Object.keys(meta).length;
+      // Indent the expanded object to the column of the line it sits on.
+      const line = json.split("\n").find((l) => l.includes("\\u0001meta" + i + "\\u0001"));
+      const indent = line ? line.match(/^ */)[0] : "";
+      const body = highlight(JSON.stringify(meta, null, 2).replace(/\n/g, "\n" + indent));
+      return '<span class="fold"><span class="tog" title="Show or hide _meta">{… ' + n + (n === 1 ? " key" : " keys") +
+        '}</span><span class="body" hidden>' + body + "</span></span>";
+    });
+  }
+
   /** The bit after the method that tells you what a call was actually about. */
   function subject(m) {
-    const req = m.kind === "request" ? m : bySeq.get(m.pair);
+    const req = m.kind === "request" ? m : bySeq.get(m.kind === "notification" ? m.parent : m.pair);
     const p = req && req.payload && req.payload.params;
     if (!p) return "";
     return p.name || p.uri || (p.ref && (p.ref.name || p.ref.uri)) || "";
   }
+  /** "3/5" or "3" for a progress notification's or request's progress. */
+  const fmtProgress = (p) => p ? p.progress + (p.total != null ? "/" + p.total : "") : "";
+  const progressOf = (m) => m.method === "notifications/progress" && m.payload && m.payload.params;
+  /** Notifications linked to a request (progress, subscription events), in arrival order. */
+  const childrenOf = (seq) => order.map((s) => bySeq.get(s)).filter((c) => c.parent === seq);
+  /** The request a message is about: itself, the request it answers, or the request it was sent for. */
+  const anchorOf = (m) => !m ? null : m.kind === "request" ? m.seq
+    : (m.kind === "response" || m.kind === "error") ? m.pair : m.kind === "notification" ? m.parent : null;
   const isToolError = (m) => m.kind === "response" && m.payload && m.payload.result && m.payload.result.isError === true;
   const isError = (m) => m.kind === "error" || m.kind === "invalid" || isToolError(m);
+  /** Protocol 2026-07-28: a result that asks the caller for input before it can finish. */
+  const inputReqs = (m) => {
+    const r = m.kind === "response" && m.payload && m.payload.result;
+    return r && r.resultType === "input_required" ? (r.inputRequests || {}) : null;
+  };
+  /** "form (elicitation/create), roots (roots/list)" */
+  const describeAsks = (asks) => Object.entries(asks)
+    .map(([k, v]) => v && v.method ? k + " (" + v.method + ")" : k).join(", ");
 
   function label(m) {
     if (m.kind === "stderr" || m.kind === "invalid") return typeof m.payload === "string" ? m.payload : JSON.stringify(m.payload);
@@ -148,7 +212,8 @@
   }
 
   function haystack(m) {
-    return (label(m) + " " + subject(m) + " " + JSON.stringify(m.payload)).toLowerCase();
+    const tags = (inputReqs(m) ? " input required" : "") + (m.continues ? " retry with input" : "");
+    return (label(m) + " " + subject(m) + tags + " " + JSON.stringify(m.payload)).toLowerCase();
   }
 
   // ---- filtering ----------------------------------------------------------
@@ -172,6 +237,7 @@
     mm.textContent = label(m);
     const sub = subject(m);
     if (sub && m.kind !== "stderr") { mm.append(el("span", "sub", " · " + sub)); }
+    if (m.continues) mm.append(el("span", "retry", " ↻ with input"));
     r.append(mm);
     r.append(kindCell(m));
     r.title = m.kind;
@@ -179,11 +245,23 @@
   }
 
   function kindCell(m) {
-    if (m.kind === "request") return m.pair ? el("div", "k", "req") : el("div", "k pending", "waiting…");
+    if (m.kind === "request") {
+      if (m.pair) return el("div", "k", m.children ? "req · " + m.children + " notify" : "req");
+      if (!m.progress) return el("div", "k pending", "waiting…");
+      const k = el("div", "k pending prog", "waiting… " + fmtProgress(m.progress));
+      const pct = m.progress.total ? Math.min(100, Math.round(100 * m.progress.progress / m.progress.total)) : 0;
+      k.style.setProperty("--p", pct + "%");
+      return k;
+    }
     if (m.kind === "error") return el("div", "k err", "error · " + fmtMs(m.latencyMs));
     if (isToolError(m)) return el("div", "k err", "tool error · " + fmtMs(m.latencyMs));
+    if (inputReqs(m)) return el("div", "k ask", "needs input · " + fmtMs(m.latencyMs));
     if (m.kind === "response") return el("div", "k", fmtMs(m.latencyMs) || "res");
-    if (m.kind === "notification") return el("div", "k note", "notify");
+    if (m.kind === "notification") {
+      const p = progressOf(m);
+      if (p && typeof p.progress === "number") return el("div", "k note", "progress " + fmtProgress(p));
+      return el("div", "k note", m.parent ? "notify ↳" : "notify");
+    }
     if (m.kind === "invalid") return el("div", "k err", "not JSON-RPC");
     return el("div", "k", "");
   }
@@ -224,7 +302,9 @@
     for (const r of list.querySelectorAll(".row")) {
       const s = Number(r.dataset.seq);
       r.classList.toggle("sel", s === selected);
-      r.classList.toggle("linked", !!sel && s === sel.pair);
+      const anchor = anchorOf(sel), row = bySeq.get(s);
+      r.classList.toggle("linked", !!sel && s !== selected && (s === sel.pair || s === sel.continues || s === sel.continuedBy
+        || (anchor != null && (s === anchor || row.parent === anchor || (row.pair != null && row.pair === anchor)))));
     }
   }
 
@@ -257,15 +337,52 @@
     const lat = res && res.latencyMs;
     if (lat != null) meta.append(el("span", null, "latency " + fmtMs(lat)));
     if (res && isError(res)) meta.append(el("span", "err", res.kind === "error" ? "JSON-RPC error" : "tool returned isError"));
+    const asks = res && inputReqs(res);
+    if (asks) meta.append(el("span", "ask", "input required: " + (describeAsks(asks) || "nothing named")));
+    if (req && req.continues) meta.append(el("span", "ask", "retry with input"));
+    if (m.kind === "notification" && m.parent) {
+      const pr = bySeq.get(m.parent);
+      if (pr) meta.append(el("span", null, "for " + pr.method + (pr.id != null ? " #" + pr.id : "")));
+    }
     if (m.kind === "request" && !res) meta.append(el("span", null, "no response yet"));
     detail.append(meta);
 
     if (req && (m.kind === "request" || m.kind === "response" || m.kind === "error")) {
-      block("Request", req);
-      if (res) block(res.kind === "error" ? "Error response" : "Response", res);
+      // An earlier round asked for the input this request carries: show that first.
+      const asked = req.continues && bySeq.get(req.continues);
+      if (asked) block("Input requested (earlier round)", asked);
+      block(req.continues ? "Request (retry with input)" : "Request", req);
+      kids(req);
+      if (res) block(res.kind === "error" ? "Error response" : asks ? "Response · input required" : "Response", res);
+      const retry = res && res.continuedBy && bySeq.get(res.continuedBy);
+      if (retry) block("Retried with input", retry);
+      else if (asks) detail.append(el("div", "meta", "The caller hasn't retried with input yet."));
     } else {
       block(m.kind === "stderr" ? "Output" : "Payload", m);
+      const parent = m.kind === "notification" && m.parent && bySeq.get(m.parent);
+      if (parent) block("Sent for request", parent);
     }
+  }
+
+  /** A compact, clickable list of the notifications linked to a request. */
+  function kids(req) {
+    const cs = childrenOf(req.seq);
+    if (!cs.length) return;
+    const b = el("div", "block");
+    const progress = cs.filter(progressOf).length;
+    b.append(el("h3", null, (progress === cs.length ? "Progress" : "Notifications") + " (" + cs.length + ")"));
+    const box = el("div", "kids");
+    for (const c of cs) {
+      const row = el("div", "kid");
+      row.append(el("span", "t", "+" + fmtMs(c.ts - req.ts)));
+      const p = progressOf(c);
+      row.append(el("span", null, p ? (p.message || c.method) : c.method));
+      row.append(el("span", "v", p && typeof p.progress === "number" ? fmtProgress(p) : ""));
+      row.onclick = () => { select(c.seq); scrollTo(c.seq); };
+      box.append(row);
+    }
+    b.append(box);
+    detail.append(b);
   }
 
   function block(title, m) {
@@ -281,7 +398,7 @@
     }
     h.append(copy);
     const pre = el("pre");
-    pre.innerHTML = typeof m.payload === "string" ? esc(m.payload) : highlight(m.payload);
+    pre.innerHTML = typeof m.payload === "string" ? esc(m.payload) : highlightFolded(m.payload);
     b.append(h, pre);
     detail.append(b);
   }
@@ -338,11 +455,15 @@
       const m = JSON.parse(e.data);
       bySeq.set(m.seq, m); order.push(m.seq);
       append(m); queueStats();
+      const sel = bySeq.get(selected);
+      if (m.parent && sel && anchorOf(sel) === m.parent) { renderDetail(); markSelection(); }
     });
     es.addEventListener("update", (e) => {
       const m = JSON.parse(e.data);
       bySeq.set(m.seq, m); refreshRow(m);
-      if (selected === m.seq) renderDetail();
+      // The detail pane also shows the selected message's partner, so redraw when that changes.
+      const sel = bySeq.get(selected);
+      if (sel && (selected === m.seq || sel.pair === m.seq)) renderDetail();
     });
     es.onerror = () => {
       const st = $("status");
@@ -351,6 +472,15 @@
   }
 
   // ---- interactions -------------------------------------------------------
+  detail.addEventListener("click", (e) => {
+    const t = e.target.closest(".fold > .tog");
+    if (!t) return;
+    const body = t.nextElementSibling;
+    body.hidden = !body.hidden;
+    if (!t.dataset.label) t.dataset.label = t.textContent;
+    t.textContent = body.hidden ? t.dataset.label : "▾ ";
+  });
+
   list.addEventListener("click", (e) => {
     const r = e.target.closest(".row");
     if (r) select(Number(r.dataset.seq));
