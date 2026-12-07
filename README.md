@@ -10,8 +10,10 @@ When an agent's tool call goes wrong, you usually can't see what was actually se
 - **Request/response pairing** with latency, including server-to-host requests (sampling, elicitation).
 - **Multi round-trip requests** (protocol 2026-07-28). A result with `resultType: "input_required"` is marked *needs input*, and the retry that carries `inputResponses` is linked to it, so an elicitation or roots exchange reads as one conversation instead of two unrelated calls.
 - **Notifications grouped with their request.** Progress notifications are linked to the call whose `progressToken` they carry, so a waiting call shows live progress (`waiting… 3/5`) and its detail lists each step. Notifications on a `subscriptions/listen` stream are linked to that subscription.
+- **Tools view.** One row per tool with calls, errors, average and max latency, plus its description, input schema and every call (click one to jump to it in the timeline). Tools that were called but never listed by `tools/list` are flagged. Press `t` to switch views, or open `?view=tools`.
 - **Readable payloads.** `_meta` objects (client and server info, capabilities, icons) start folded to one line; click to expand. Copy always gives the full JSON.
 - **Errors stand out.** JSON-RPC errors, tool results with `isError: true`, and non-JSON output on stdout (a common cause of "server disconnected") are highlighted.
+- **Protocol at a glance.** The negotiated protocol version is shown in the header, and the `--log` file path when one is set.
 - **Server stderr** in the same timeline, and still passed through to your host's logs.
 - **Filter, deep-link, export.** Filter by method, tool name or payload text; copy a `#123` link to a message; export the session as JSONL to attach to a bug report.
 - **Zero dependencies.** Only Node built-ins, so `npx` starts it instantly. The UI binds to `127.0.0.1` and rejects non-localhost `Host` headers.
@@ -145,7 +147,7 @@ Traffic often contains file contents, API responses and tokens. `mcp-scope` neve
 - [ ] One dashboard for all running sessions
 - [ ] Replay a recorded request against the server
 - [ ] Open an exported `.jsonl` in the UI offline
-- [ ] Tools tab: schemas from `tools/list`, call counts and error rates per tool
+- [x] Tools tab: schemas from `tools/list`, call counts and error rates per tool
 
 ## Development
 

@@ -9,6 +9,8 @@ export interface SessionMeta {
   startedAt: number;
   status: "running" | "exited";
   exitCode?: number | null;
+  /** Absolute path of the --log file, if any. */
+  logFile?: string;
 }
 
 export interface UiServer {
