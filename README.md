@@ -136,7 +136,7 @@ Running sessions are registered in `~/.mcp-scope/sessions/` (override with `MCP_
 
 Traffic often contains file contents, API responses and tokens. `mcp-scope` never sends anything anywhere. The UI is served only on `127.0.0.1`, and requests whose `Host` header isn't `localhost` are refused (to block DNS-rebinding attacks). Be careful who you share exported `.jsonl` files with.
 
-## Limits (v0.1)
+## Limits
 
 - stdio servers only. Streamable HTTP / SSE servers are on the roadmap.
 - One UI per wrapped server; a combined dashboard is on the roadmap.
