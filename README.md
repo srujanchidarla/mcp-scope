@@ -9,6 +9,7 @@ When an agent's tool call goes wrong, you usually can't see what was actually se
 - **Works with every host and every server.** You put it in front of the server command; nothing else changes.
 - **Request/response pairing** with latency, including server-to-host requests (sampling, elicitation).
 - **Multi round-trip requests** (protocol 2026-07-28). A result with `resultType: "input_required"` is marked *needs input*, and the retry that carries `inputResponses` is linked to it, so an elicitation or roots exchange reads as one conversation instead of two unrelated calls.
+- **Notifications grouped with their request.** Progress notifications are linked to the call whose `progressToken` they carry, so a waiting call shows live progress (`waiting… 3/5`) and its detail lists each step. Notifications on a `subscriptions/listen` stream are linked to that subscription.
 - **Readable payloads.** `_meta` objects (client and server info, capabilities, icons) start folded to one line; click to expand. Copy always gives the full JSON.
 - **Errors stand out.** JSON-RPC errors, tool results with `isError: true`, and non-JSON output on stdout (a common cause of "server disconnected") are highlighted.
 - **Server stderr** in the same timeline, and still passed through to your host's logs.

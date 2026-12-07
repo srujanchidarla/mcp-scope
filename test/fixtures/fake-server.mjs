@@ -21,7 +21,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       send({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "echo", inputSchema: { type: "object" } }] } });
       break;
     case "tools/call":
-      if (msg.params.name === "ask") {
+      if (msg.params.name === "slow") {
+        const token = msg.params._meta?.progressToken;
+        for (let i = 1; i <= 2; i++) {
+          send({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: token, progress: i, total: 2 } });
+        }
+        send({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "done" }] } });
+      } else if (msg.params.name === "ask") {
         // Protocol 2026-07-28 multi round-trip: ask for input, finish on the retry.
         send({ jsonrpc: "2.0", id: msg.id, result: msg.params.inputResponses
           ? { content: [{ type: "text", text: "thanks" }], resultType: "complete" }

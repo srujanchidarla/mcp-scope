@@ -76,6 +76,45 @@ test("input_required linking respects tool name, requestState and asked keys", (
   assert.equal(res(2).continuedBy, undefined);
 });
 
+test("links progress notifications to the request that asked for them", () => {
+  const r = new Recorder();
+  const call = (id, token) => r.line("in", JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call",
+    params: { name: "slow", _meta: token === undefined ? undefined : { progressToken: token } } }));
+  const progress = (token, n, dir = "out") => r.line(dir, JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress",
+    params: { progressToken: token, progress: n, total: 2, message: "step " + n } }));
+  call(1, "t1");
+  call(2, 7);
+  progress("t1", 1);
+  progress(7, 1);
+  progress("t1", 2);
+  progress("unknown", 1);
+  progress("t1", 1, "in"); // same token, wrong direction
+  r.line("out", JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} }));
+  progress("t1", 3); // after the response: no longer linked
+
+  const req1 = r.messages.find((m) => m.kind === "request" && m.id === 1);
+  const req2 = r.messages.find((m) => m.kind === "request" && m.id === 2);
+  const notes = r.messages.filter((m) => m.kind === "notification");
+  assert.deepEqual(notes.map((n) => n.parent), [req1.seq, req2.seq, req1.seq, undefined, undefined, undefined]);
+  assert.equal(req1.children, 2);
+  assert.deepEqual(req1.progress, { progress: 2, total: 2, message: "step 2" });
+  assert.deepEqual(req2.progress, { progress: 1, total: 2, message: "step 1" });
+});
+
+test("links subscription notifications to their subscriptions/listen request", () => {
+  const r = new Recorder();
+  r.line("in", JSON.stringify({ jsonrpc: "2.0", id: "listen:0", method: "subscriptions/listen", params: {} }));
+  const note = (sub) => r.line("out", JSON.stringify({ jsonrpc: "2.0", method: "notifications/resources/list_changed",
+    params: { _meta: { "io.modelcontextprotocol/subscriptionId": sub } } }));
+  note("listen:0");
+  note("listen:9");
+  const [listen, a, b] = r.messages;
+  assert.equal(a.parent, listen.seq);
+  assert.equal(b.parent, undefined);
+  assert.equal(listen.children, 1);
+  assert.equal(listen.progress, undefined);
+});
+
 test("records batches element by element and flags non-JSON lines", () => {
   const r = new Recorder();
   r.line("in", JSON.stringify([

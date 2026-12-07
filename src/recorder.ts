@@ -32,6 +32,17 @@ export interface Message {
    */
   continues?: number;
   continuedBy?: number;
+  /**
+   * For a notification: seq of the request it belongs to. Progress notifications
+   * match a request's `_meta.progressToken`; notifications carrying
+   * `_meta["io.modelcontextprotocol/subscriptionId"]` match the open
+   * `subscriptions/listen` request with that id.
+   */
+  parent?: number;
+  /** For a request: how many notifications have been linked to it. */
+  children?: number;
+  /** For a request: the latest progress reported for it. */
+  progress?: { progress: number; total?: number; message?: string };
 }
 
 export interface RecorderOptions {
@@ -51,6 +62,8 @@ export class Recorder extends EventEmitter {
   private readonly pending = new Map<string, Message>();
   /** input_required responses whose retry hasn't been seen yet, oldest first. */
   private awaitingInput: Message[] = [];
+  /** Requests that asked for progress, keyed by `${dir}:${progressToken}`. */
+  private readonly byProgressToken = new Map<string, Message>();
 
   constructor(opts: RecorderOptions = {}) {
     super();
@@ -91,11 +104,15 @@ export class Recorder extends EventEmitter {
 
     if (typeof m.method === "string") {
       if (!hasId) {
-        this.push({ dir, kind: "notification", method: m.method, payload: msg });
+        const parent = this.parentOf(dir, m.method, msg);
+        const rec = this.push({ dir, kind: "notification", method: m.method, payload: msg, parent: parent?.seq });
+        if (parent) this.adopt(parent, rec);
         return;
       }
       const rec = this.push({ dir, kind: "request", method: m.method, id, payload: msg });
       this.pending.set(`${dir}:${String(id)}`, rec);
+      const token = progressToken(rec);
+      if (token !== undefined) this.byProgressToken.set(`${dir}:${token}`, rec);
       this.linkRetry(rec);
       return;
     }
@@ -105,7 +122,14 @@ export class Recorder extends EventEmitter {
       const reqDir: Direction = dir === "in" ? "out" : "in";
       const key = `${reqDir}:${String(id)}`;
       const req = this.pending.get(key);
-      if (req) this.pending.delete(key);
+      if (req) {
+        this.pending.delete(key);
+        // Progress must stop once the request is answered.
+        const token = progressToken(req);
+        if (token !== undefined && this.byProgressToken.get(`${reqDir}:${token}`) === req) {
+          this.byProgressToken.delete(`${reqDir}:${token}`);
+        }
+      }
       const rec = this.push({
         dir,
         kind: "error" in m ? "error" : "response",
@@ -124,6 +148,42 @@ export class Recorder extends EventEmitter {
     }
 
     this.push({ dir, kind: "invalid", payload: msg });
+  }
+
+  /** The request a notification travelling in `dir` belongs to, if any. */
+  private parentOf(dir: Direction, method: string, msg: unknown): Message | undefined {
+    // A notification about a request travels the opposite way from it.
+    const reqDir: Direction = dir === "in" ? "out" : "in";
+    const params = paramsOf(msg);
+    if (method === "notifications/progress") {
+      const token = params?.progressToken;
+      if (typeof token === "string" || typeof token === "number") {
+        return this.byProgressToken.get(`${reqDir}:${token}`);
+      }
+      return undefined;
+    }
+    const meta = params?._meta as Record<string, unknown> | undefined;
+    const sub = meta?.["io.modelcontextprotocol/subscriptionId"];
+    if (typeof sub === "string" || typeof sub === "number") {
+      const req = this.pending.get(`${reqDir}:${String(sub)}`);
+      if (req?.method === "subscriptions/listen") return req;
+    }
+    return undefined;
+  }
+
+  private adopt(parent: Message, child: Message): void {
+    parent.children = (parent.children ?? 0) + 1;
+    if (child.method === "notifications/progress") {
+      const p = paramsOf(child.payload)!;
+      if (typeof p.progress === "number") {
+        parent.progress = {
+          progress: p.progress,
+          ...(typeof p.total === "number" ? { total: p.total } : {}),
+          ...(typeof p.message === "string" ? { message: p.message } : {}),
+        };
+      }
+    }
+    this.emit("update", parent);
   }
 
   /** If `req` is the retry of an input_required round trip, link the two. */
@@ -169,6 +229,10 @@ export class Recorder extends EventEmitter {
       const dropped = this.messages.shift()!;
       if (dropped.kind === "request") {
         this.pending.delete(`${dropped.dir}:${String(dropped.id)}`);
+        const token = progressToken(dropped);
+        if (token !== undefined && this.byProgressToken.get(`${dropped.dir}:${token}`) === dropped) {
+          this.byProgressToken.delete(`${dropped.dir}:${token}`);
+        }
       }
       if (this.awaitingInput[0] === dropped) this.awaitingInput.shift();
     }
@@ -180,6 +244,12 @@ export class Recorder extends EventEmitter {
 function paramsOf(payload: unknown): Record<string, unknown> | undefined {
   const p = (payload as { params?: unknown } | null)?.params;
   return p && typeof p === "object" ? (p as Record<string, unknown>) : undefined;
+}
+
+function progressToken(req: Message): string | number | undefined {
+  const meta = paramsOf(req.payload)?._meta as Record<string, unknown> | undefined;
+  const t = meta?.progressToken;
+  return typeof t === "string" || typeof t === "number" ? t : undefined;
 }
 
 /** The `inputRequests` of an input_required response, or undefined. */
