@@ -77,8 +77,13 @@ test("passes traffic through untouched and records it for the UI", { timeout: 20
   const exp = await (await fetch(url + "/api/export")).text();
   assert.equal(exp.trim().split("\n").length, messages.length);
   const { request } = await import("node:http");
-  const status = await new Promise((resolve) => {
-    request(url + "/api/messages", { headers: { host: "evil.example:80" } }, (res) => resolve(res.statusCode)).end();
+  const status = await new Promise((resolve, reject) => {
+    // Own connection, fully read: a pooled socket left open gets reset when
+    // the server exits on Windows, which would surface as an uncaught error.
+    request(url + "/api/messages", { headers: { host: "evil.example:80" }, agent: false }, (res) => {
+      res.resume();
+      res.on("end", () => resolve(res.statusCode));
+    }).on("error", reject).end();
   });
   assert.equal(status, 403);
 
@@ -89,7 +94,7 @@ test("passes traffic through untouched and records it for the UI", { timeout: 20
   assert.equal(readdirSync(scope.home).length, 0, "session file removed on exit");
 });
 
-test("exits with 127 when the server command doesn't exist", { timeout: 20000 }, async () => {
+test("fails cleanly when the server command doesn't exist", { timeout: 20000 }, async () => {
   const child = spawn(process.execPath, [CLI, "--port", "0", "-q", "--", "definitely-not-a-real-command-xyz"], {
     stdio: ["pipe", "pipe", "pipe"],
     env: { ...process.env, MCP_SCOPE_HOME: mkdtempSync(join(tmpdir(), "mcp-scope-test-")) },
@@ -97,6 +102,9 @@ test("exits with 127 when the server command doesn't exist", { timeout: 20000 },
   let out = "";
   child.stdout.on("data", (d) => (out += d));
   const code = await new Promise((r) => child.on("exit", r));
-  assert.equal(code, 127);
+  // On Windows a bare command runs through cmd.exe, which reports a missing
+  // program as exit code 1 rather than a spawn error.
+  if (process.platform === "win32") assert.notEqual(code, 0);
+  else assert.equal(code, 127);
   assert.equal(out, "", "nothing but protocol ever goes to stdout");
 });
