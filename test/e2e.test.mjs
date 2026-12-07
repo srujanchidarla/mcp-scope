@@ -13,7 +13,8 @@ const FAKE = fileURLToPath(new URL("./fixtures/fake-server.mjs", import.meta.url
 /** Runs the real CLI around the fake server, the way a host would. */
 function startScope() {
   const home = mkdtempSync(join(tmpdir(), "mcp-scope-test-"));
-  const child = spawn(process.execPath, [CLI, "--port", "0", "--", process.execPath, FAKE], {
+  const logFile = join(mkdtempSync(join(tmpdir(), "mcp-scope-log-")), "traffic.jsonl");
+  const child = spawn(process.execPath, [CLI, "--port", "0", "--log", logFile, "--", process.execPath, FAKE], {
     stdio: ["pipe", "pipe", "pipe"],
     env: { ...process.env, MCP_SCOPE_HOME: home },
   });
@@ -36,7 +37,7 @@ function startScope() {
     return responses.find(pred);
   };
   const send = (msg) => child.stdin.write(JSON.stringify(msg) + "\n");
-  return { child, home, send, waitFor, urlReady, stderr: () => stderr };
+  return { child, home, logFile, send, waitFor, urlReady, stderr: () => stderr };
 }
 
 test("passes traffic through untouched and records it for the UI", { timeout: 20000 }, async (t) => {
@@ -74,6 +75,7 @@ test("passes traffic through untouched and records it for the UI", { timeout: 20
 
   const { meta, messages } = await (await fetch(url + "/api/messages")).json();
   assert.equal(meta.status, "running");
+  assert.equal(meta.logFile, scope.logFile, "the UI is told where the log is");
   const kinds = messages.map((m) => `${m.dir}:${m.kind}:${m.method ?? ""}`);
   assert.ok(kinds.includes("in:request:initialize"));
   assert.ok(kinds.includes("out:response:initialize"));

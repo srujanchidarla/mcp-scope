@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { createWriteStream, readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
+import { resolve } from "node:path";
 import { guessName, parseArgs, quote, HELP } from "./args.js";
 import { startProxy } from "./proxy.js";
 import { Recorder, type Message } from "./recorder.js";
@@ -57,7 +58,11 @@ async function main() {
   // UI, but don't let a UI failure stop the host from talking to its server.
   let ui: Awaited<ReturnType<typeof startUiServer>> | undefined;
   try {
-    ui = await startUiServer(recorder, { name, command: commandLine, startedAt, status: "running" }, opts.port);
+    ui = await startUiServer(
+      recorder,
+      { name, command: commandLine, startedAt, status: "running", ...(opts.log ? { logFile: resolve(opts.log) } : {}) },
+      opts.port,
+    );
     ui.server.unref();
   } catch (e) {
     process.stderr.write(`mcp-scope: UI disabled: ${(e as Error).message}\n`);

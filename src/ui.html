@@ -27,6 +27,22 @@
   .pill.running { color: var(--out); border-color: color-mix(in srgb, var(--out) 40%, transparent); }
   .pill.exited { color: var(--err); border-color: color-mix(in srgb, var(--err) 40%, transparent); }
   .pill.offline { color: var(--dim); border-color: var(--line); }
+  .pill.proto { color: var(--in); border-color: color-mix(in srgb, var(--in) 40%, transparent); font-family: var(--mono); }
+  .logf { font-family: var(--mono); font-size: 11.5px; color: var(--dim); white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; max-width: 30%; }
+  .tabs { display: flex; gap: 2px; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 2px; }
+  .tabs button { border: 0; background: transparent; color: var(--dim); padding: 3px 10px; }
+  .tabs button.on { background: var(--sel); color: var(--text); }
+  body.tools .tl-only { display: none; }
+  .row.trow { grid-template-columns: 1fr 52px 58px 70px 70px; }
+  .row.thead { cursor: default; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
+    position: sticky; top: 0; background: var(--panel); z-index: 1; }
+  .row.thead:hover { background: var(--panel); }
+  .num { text-align: right; font-family: var(--mono); font-size: 12px; }
+  .num.err { color: var(--err); font-weight: 600; }
+  .num.zero, .m.zero { color: var(--faint); }
+  .m .unl { color: var(--warn); font-size: 11px; }
+  .desc { white-space: pre-wrap; margin: 0 0 18px; color: var(--text); }
 
   .bar { display: flex; align-items: center; gap: 10px; padding: 8px 16px;
     border-bottom: 1px solid var(--line); flex-wrap: wrap; }
@@ -93,9 +109,15 @@
   <div class="brand">mcp<span>·</span>scope</div>
   <div class="name" id="name">connecting…</div>
   <div class="cmd" id="cmd"></div>
+  <div class="logf" id="logf" hidden></div>
+  <div class="pill proto" id="proto" hidden title="Protocol version"></div>
   <div class="pill offline" id="status">offline</div>
 </header>
 <div class="bar">
+  <div class="tabs">
+    <button data-view="timeline" class="on" title="Every message in order (t)">Timeline</button>
+    <button data-view="tools" title="Calls, errors and latency per tool (t)">Tools</button>
+  </div>
   <div class="stats">
     <div>messages <b id="s-total">0</b></div>
     <div>requests <b id="s-req">0</b></div>
@@ -103,9 +125,9 @@
     <div>avg latency <b id="s-lat">–</b></div>
   </div>
   <input type="search" id="filter" placeholder="Filter by method, tool, text…" title="Press / to focus">
-  <label class="tog"><input type="checkbox" id="show-notes" checked> notifications</label>
-  <label class="tog"><input type="checkbox" id="show-stderr" checked> stderr</label>
-  <label class="tog"><input type="checkbox" id="follow" checked> follow</label>
+  <label class="tog tl-only"><input type="checkbox" id="show-notes" checked> notifications</label>
+  <label class="tog tl-only"><input type="checkbox" id="show-stderr" checked> stderr</label>
+  <label class="tog tl-only"><input type="checkbox" id="follow" checked> follow</label>
   <button id="clear" title="Hide everything recorded so far (the server keeps it for export)">Clear</button>
   <a class="btn" href="/api/export" download>Export .jsonl</a>
 </div>
@@ -122,6 +144,9 @@
   let order = [];               // seqs in arrival order
   let hiddenBefore = 0;         // "Clear" hides seqs <= this
   let selected = null;
+  let view = "timeline";        // or "tools"
+  let selectedTool = null;
+  let protocol = null;          // negotiated protocol version, once seen
 
   // ---- helpers ------------------------------------------------------------
   const pad = (n, w = 2) => String(n).padStart(w, "0");
@@ -185,6 +210,8 @@
     const req = m.kind === "request" ? m : bySeq.get(m.kind === "notification" ? m.parent : m.pair);
     const p = req && req.payload && req.payload.params;
     if (!p) return "";
+    // Claude Code first sends a throwaway server/discover to see which protocol the server speaks.
+    if (req.method === "server/discover" && typeof req.id === "string" && /probe/i.test(req.id)) return "probe";
     return p.name || p.uri || (p.ref && (p.ref.name || p.ref.uri)) || "";
   }
   /** "3/5" or "3" for a progress notification's or request's progress. */
@@ -267,6 +294,7 @@
   }
 
   function renderList() {
+    if (view === "tools") return renderToolList();
     list.textContent = "";
     const shown = order.map((s) => bySeq.get(s)).filter(visible);
     if (!shown.length) {
@@ -284,6 +312,7 @@
   }
 
   function append(m) {
+    if (view === "tools") return queueTools();
     if (!visible(m)) return;
     const empty = list.querySelector(".empty");
     if (empty) empty.remove();
@@ -293,6 +322,7 @@
   }
 
   function refreshRow(m) {
+    if (view === "tools") return queueTools();
     const old = list.querySelector('.row[data-seq="' + m.seq + '"]');
     if (old) { const n = rowFor(m); old.replaceWith(n); markSelection(); }
   }
@@ -316,6 +346,7 @@
   }
 
   function renderDetail() {
+    if (view === "tools") return renderToolDetail();
     detail.textContent = "";
     const m = bySeq.get(selected);
     if (!m) { detail.append(el("div", "empty", "Select a message to see its full payload.")); return; }
@@ -391,7 +422,7 @@
     const copy = el("button", null, "copy");
     const text = typeof m.payload === "string" ? m.payload : JSON.stringify(m.payload, null, 2);
     copy.onclick = () => navigator.clipboard.writeText(text).then(() => { copy.textContent = "copied"; setTimeout(() => copy.textContent = "copy", 1200); });
-    if (m !== bySeq.get(selected)) {
+    if (m.seq != null && m !== bySeq.get(selected)) {
       const go = el("button", null, "jump");
       go.onclick = () => { select(m.seq); scrollTo(m.seq); };
       h.append(go);
@@ -426,7 +457,24 @@
     $("s-lat").textContent = latN ? fmtMs(Math.round(latSum / latN)) : "–";
   }
 
+  /** The negotiated protocol version: from initialize's result, else from request _meta (2026-07-28+). */
+  function findProtocol(m) {
+    const p = m.payload;
+    if (!p || typeof p !== "object") return null;
+    if (m.kind === "response" && m.method === "initialize" && p.result && p.result.protocolVersion) return p.result.protocolVersion;
+    const meta = m.kind === "request" && p.params && p.params._meta;
+    return (meta && meta["io.modelcontextprotocol/protocolVersion"]) || null;
+  }
+  function noteProtocol(m) {
+    if (protocol) return;
+    const v = findProtocol(m);
+    if (!v) return;
+    protocol = v;
+    $("proto").textContent = v; $("proto").hidden = false;
+  }
+
   function setMeta(meta) {
+    if (meta.logFile) { $("logf").textContent = "log: " + meta.logFile; $("logf").title = "Also writing every message to " + meta.logFile; $("logf").hidden = false; }
     $("name").textContent = meta.name;
     $("cmd").textContent = meta.command;
     $("cmd").title = meta.command;
@@ -434,6 +482,143 @@
     const st = $("status");
     if (meta.status === "running") { st.className = "pill running"; st.textContent = "running"; }
     else { st.className = "pill exited"; st.textContent = "exited" + (meta.exitCode != null ? " (" + meta.exitCode + ")" : ""); }
+  }
+
+  // ---- tools view ---------------------------------------------------------
+  /**
+   * Per-tool stats. A "call" is one tools/call request plus any retries that
+   * answer an input_required result, so it is counted once, with its final outcome.
+   */
+  function toolStats() {
+    const tools = new Map();
+    const entry = (name) => {
+      if (!tools.has(name)) tools.set(name, { name, def: null, calls: [], errors: 0, pending: 0, latSum: 0, latN: 0, latMax: null, last: 0 });
+      return tools.get(name);
+    };
+    for (const s of order) {
+      const m = bySeq.get(s);
+      const r = m.kind === "response" && m.method === "tools/list" && m.payload && m.payload.result;
+      if (r && Array.isArray(r.tools)) for (const t of r.tools) if (t && typeof t.name === "string") entry(t.name).def = t;
+    }
+    for (const s of order) {
+      if (s <= hiddenBefore) continue;
+      const m = bySeq.get(s);
+      if (m.kind !== "request" || m.method !== "tools/call" || m.continues) continue;
+      const name = m.payload && m.payload.params && m.payload.params.name;
+      if (typeof name !== "string") continue;
+      // Follow input_required retries to the final response.
+      let res = m.pair && bySeq.get(m.pair), rounds = 1;
+      while (res && res.continuedBy) {
+        const next = bySeq.get(res.continuedBy);
+        if (!next) break;
+        rounds++;
+        res = next.pair && bySeq.get(next.pair);
+      }
+      const t = entry(name);
+      const call = { req: m, res: res || null, rounds, status: "pending", ms: null };
+      if (!res || inputReqs(res)) { call.status = res ? "needs input" : "pending"; t.pending++; }
+      else {
+        call.ms = res.ts - m.ts;
+        call.status = res.kind === "error" ? "error" : isToolError(res) ? "tool error" : "ok";
+        if (call.status !== "ok") t.errors++;
+        t.latSum += call.ms; t.latN++;
+        t.latMax = Math.max(t.latMax || 0, call.ms);
+      }
+      t.last = m.ts;
+      t.calls.push(call);
+    }
+    return [...tools.values()].sort((a, b) => b.calls.length - a.calls.length || a.name.localeCompare(b.name));
+  }
+
+  function renderToolList() {
+    list.textContent = "";
+    const q = $("filter").value.trim().toLowerCase();
+    const all = toolStats();
+    const shown = all.filter((t) => !q || (t.name + " " + ((t.def && t.def.description) || "")).toLowerCase().includes(q));
+    if (!shown.length) {
+      list.append(el("div", "empty", all.length ? "No tool matches the filter."
+        : "No tools yet. They appear once the host calls tools/list or tools/call."));
+      return;
+    }
+    const head = el("div", "row trow thead");
+    for (const [t, c] of [["tool", ""], ["calls", "num"], ["errors", "num"], ["avg", "num"], ["max", "num"]]) head.append(el("div", c, t));
+    list.append(head);
+    for (const t of shown) {
+      const r = el("div", "row trow");
+      r.dataset.tool = t.name;
+      const nm = el("div", "m" + (t.calls.length ? "" : " zero"), t.name);
+      if (!t.def) nm.append(el("span", "unl", "  not in tools/list"));
+      if (t.pending) nm.append(el("span", "sub", "  · " + t.pending + " waiting"));
+      r.append(nm);
+      r.append(el("div", "num" + (t.calls.length ? "" : " zero"), String(t.calls.length)));
+      r.append(el("div", "num" + (t.errors ? " err" : " zero"), String(t.errors)));
+      r.append(el("div", "num", t.latN ? fmtMs(Math.round(t.latSum / t.latN)) : "–"));
+      r.append(el("div", "num", t.latMax != null ? fmtMs(t.latMax) : "–"));
+      r.title = (t.def && t.def.description) || t.name;
+      list.append(r);
+    }
+    for (const r of list.querySelectorAll(".row[data-tool]")) r.classList.toggle("sel", r.dataset.tool === selectedTool);
+  }
+
+  function renderToolDetail() {
+    detail.textContent = "";
+    const t = toolStats().find((x) => x.name === selectedTool);
+    if (!t) { detail.append(el("div", "empty", "Select a tool to see its schema and calls.")); return; }
+    detail.append(el("h2", null, t.name + (t.def && t.def.title && t.def.title !== t.name ? " · " + t.def.title : "")));
+    const meta = el("div", "meta");
+    meta.append(el("span", null, t.calls.length + (t.calls.length === 1 ? " call" : " calls")));
+    if (t.errors) meta.append(el("span", "err", t.errors + (t.errors === 1 ? " error" : " errors")));
+    if (t.pending) meta.append(el("span", "ask", t.pending + " waiting"));
+    if (t.latN) meta.append(el("span", null, "avg " + fmtMs(Math.round(t.latSum / t.latN)) + " · max " + fmtMs(t.latMax)));
+    if (!t.def) meta.append(el("span", "ask", "not in any tools/list response"));
+    detail.append(meta);
+    if (t.def && t.def.description) detail.append(el("p", "desc", t.def.description));
+    if (t.calls.length) {
+      const b = el("div", "block");
+      b.append(el("h3", null, "Calls (" + t.calls.length + ", newest first)"));
+      const box = el("div", "kids");
+      for (const c of [...t.calls].reverse().slice(0, 200)) {
+        const row = el("div", "kid");
+        row.append(el("span", "t", fmtTime(c.req.ts).slice(0, 8)));
+        const args = c.req.payload.params && c.req.payload.params.arguments;
+        row.append(el("span", null, args && Object.keys(args).length ? JSON.stringify(args) : "(no arguments)"));
+        const st = el("span", "v", c.status + (c.ms != null ? " · " + fmtMs(c.ms) : "") + (c.rounds > 1 ? " · " + c.rounds + " rounds" : ""));
+        if (c.status === "error" || c.status === "tool error") st.style.color = "var(--err)";
+        row.append(st);
+        row.title = "Show in timeline";
+        row.onclick = () => { setView("timeline"); select(c.req.seq); scrollTo(c.req.seq); };
+        box.append(row);
+      }
+      b.append(box);
+      detail.append(b);
+    }
+    if (t.def) {
+      for (const [key, title] of [["inputSchema", "Input schema"], ["outputSchema", "Output schema"], ["annotations", "Annotations"]]) {
+        if (t.def[key]) block(title, { payload: t.def[key] });
+      }
+    }
+  }
+
+  function selectTool(name) {
+    selectedTool = name;
+    for (const r of list.querySelectorAll(".row[data-tool]")) r.classList.toggle("sel", r.dataset.tool === name);
+    renderToolDetail();
+  }
+
+  let toolsQueued = false;
+  function queueTools() {
+    if (toolsQueued) return;
+    toolsQueued = true;
+    requestAnimationFrame(() => { toolsQueued = false; if (view === "tools") { renderToolList(); renderToolDetail(); } });
+  }
+
+  function setView(v) {
+    view = v;
+    document.body.classList.toggle("tools", v === "tools");
+    for (const b of document.querySelectorAll(".tabs button")) b.classList.toggle("on", b.dataset.view === v);
+    history.replaceState(null, "", (v === "tools" ? "?view=tools" : location.pathname) + location.hash);
+    renderList(); renderDetail();
+    if (v === "timeline" && selected != null) scrollTo(selected);
   }
 
   // ---- live stream --------------------------------------------------------
@@ -445,7 +630,7 @@
     es.addEventListener("meta", (e) => setMeta(JSON.parse(e.data)));
     es.addEventListener("backlog", (e) => {
       bySeq.clear(); order = [];
-      for (const m of JSON.parse(e.data)) { bySeq.set(m.seq, m); order.push(m.seq); }
+      for (const m of JSON.parse(e.data)) { bySeq.set(m.seq, m); order.push(m.seq); noteProtocol(m); }
       const fromHash = Number(location.hash.slice(1));
       if (selected == null && bySeq.has(fromHash)) selected = fromHash;
       renderList(); renderStats(); renderDetail();
@@ -454,13 +639,16 @@
     es.addEventListener("message", (e) => {
       const m = JSON.parse(e.data);
       bySeq.set(m.seq, m); order.push(m.seq);
+      noteProtocol(m);
       append(m); queueStats();
+      if (view === "tools") return;
       const sel = bySeq.get(selected);
       if (m.parent && sel && anchorOf(sel) === m.parent) { renderDetail(); markSelection(); }
     });
     es.addEventListener("update", (e) => {
       const m = JSON.parse(e.data);
       bySeq.set(m.seq, m); refreshRow(m);
+      if (view === "tools") return;
       // The detail pane also shows the selected message's partner, so redraw when that changes.
       const sel = bySeq.get(selected);
       if (sel && (selected === m.seq || sel.pair === m.seq)) renderDetail();
@@ -483,8 +671,11 @@
 
   list.addEventListener("click", (e) => {
     const r = e.target.closest(".row");
-    if (r) select(Number(r.dataset.seq));
+    if (!r || r.classList.contains("thead")) return;
+    if (r.dataset.tool) selectTool(r.dataset.tool);
+    else select(Number(r.dataset.seq));
   });
+  for (const b of document.querySelectorAll(".tabs button")) b.onclick = () => setView(b.dataset.view);
   for (const id of ["filter", "show-notes", "show-stderr"]) $(id).addEventListener("input", renderList);
   $("clear").onclick = () => { hiddenBefore = order.length ? order[order.length - 1] : 0; selected = null; renderList(); renderStats(); renderDetail(); };
 
@@ -492,6 +683,17 @@
     if (e.key === "/" && document.activeElement !== $("filter")) { e.preventDefault(); $("filter").focus(); return; }
     if (e.key === "Escape") { $("filter").blur(); return; }
     if (document.activeElement === $("filter")) return;
+    if (e.key === "t" && !e.metaKey && !e.ctrlKey && !e.altKey) { setView(view === "tools" ? "timeline" : "tools"); return; }
+    if (view === "tools" && (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "j" || e.key === "k")) {
+      const rows = [...list.querySelectorAll(".row[data-tool]")];
+      if (!rows.length) return;
+      e.preventDefault();
+      let i = rows.findIndex((r) => r.dataset.tool === selectedTool);
+      i = (e.key === "ArrowDown" || e.key === "j") ? Math.min(rows.length - 1, i + 1) : Math.max(0, i < 0 ? rows.length - 1 : i - 1);
+      selectTool(rows[i].dataset.tool);
+      rows[i].scrollIntoView({ block: "nearest" });
+      return;
+    }
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "j" && e.key !== "k") return;
     const rows = [...list.querySelectorAll(".row")];
     if (!rows.length) return;
@@ -502,6 +704,7 @@
     rows[i].scrollIntoView({ block: "nearest" });
   });
 
+  if (new URLSearchParams(location.search).get("view") === "tools") setView("tools");
   renderDetail();
   connect();
 })();
