@@ -70,32 +70,56 @@ export class Recorder extends EventEmitter {
     this.limit = opts.limit ?? 5000;
   }
 
-  /** Record one line of newline-delimited JSON-RPC traffic. */
-  line(dir: Direction, text: string): void {
+  /**
+   * Record one line of newline-delimited JSON-RPC traffic. `ts` defaults to
+   * now; pass the original time when replaying a recording.
+   */
+  line(dir: Direction, text: string, ts = Date.now()): void {
     const trimmed = text.trim();
     if (!trimmed) return;
     let parsed: unknown;
     try {
       parsed = JSON.parse(trimmed);
     } catch {
-      this.push({ dir, kind: "invalid", payload: trimmed });
+      this.push({ dir, kind: "invalid", payload: trimmed }, ts);
       return;
     }
     // JSON-RPC batches (older protocol revisions) are recorded element by element.
     const items = Array.isArray(parsed) ? parsed : [parsed];
-    for (const item of items) this.rpc(dir, item);
+    for (const item of items) this.rpc(dir, item, ts);
   }
 
   /** Record one line the server wrote to stderr. */
-  stderr(text: string): void {
+  stderr(text: string, ts = Date.now()): void {
     const trimmed = text.replace(/\s+$/, "");
     if (!trimmed) return;
-    this.push({ dir: "stderr", kind: "stderr", payload: trimmed });
+    this.push({ dir: "stderr", kind: "stderr", payload: trimmed }, ts);
   }
 
-  private rpc(dir: Direction, msg: unknown): void {
+  /**
+   * Re-record one message from an export or --log file. Only `dir`, `payload`
+   * and `ts` are used: classification, pairing and every link are derived
+   * again, so files from older versions get the newer links too.
+   * Returns false if the record isn't a recorded message.
+   */
+  replay(record: unknown): boolean {
+    if (!record || typeof record !== "object") return false;
+    const r = record as Partial<Message>;
+    const ts = typeof r.ts === "number" && Number.isFinite(r.ts) ? r.ts : Date.now();
+    if (r.dir === "stderr") {
+      if (typeof r.payload !== "string") return false;
+      this.stderr(r.payload, ts);
+      return true;
+    }
+    if ((r.dir !== "in" && r.dir !== "out") || !("payload" in r)) return false;
+    if (r.kind === "invalid" && typeof r.payload === "string") this.line(r.dir, r.payload, ts);
+    else this.rpc(r.dir, r.payload, ts);
+    return true;
+  }
+
+  private rpc(dir: Direction, msg: unknown, ts: number): void {
     if (!msg || typeof msg !== "object") {
-      this.push({ dir, kind: "invalid", payload: msg });
+      this.push({ dir, kind: "invalid", payload: msg }, ts);
       return;
     }
     const m = msg as Record<string, unknown>;
@@ -105,11 +129,11 @@ export class Recorder extends EventEmitter {
     if (typeof m.method === "string") {
       if (!hasId) {
         const parent = this.parentOf(dir, m.method, msg);
-        const rec = this.push({ dir, kind: "notification", method: m.method, payload: msg, parent: parent?.seq });
+        const rec = this.push({ dir, kind: "notification", method: m.method, payload: msg, parent: parent?.seq }, ts);
         if (parent) this.adopt(parent, rec);
         return;
       }
-      const rec = this.push({ dir, kind: "request", method: m.method, id, payload: msg });
+      const rec = this.push({ dir, kind: "request", method: m.method, id, payload: msg }, ts);
       this.pending.set(`${dir}:${String(id)}`, rec);
       const token = progressToken(rec);
       if (token !== undefined) this.byProgressToken.set(`${dir}:${token}`, rec);
@@ -137,8 +161,8 @@ export class Recorder extends EventEmitter {
         id,
         payload: msg,
         pair: req?.seq,
-        latencyMs: req ? Date.now() - req.ts : undefined,
-      });
+        latencyMs: req ? ts - req.ts : undefined,
+      }, ts);
       if (req) {
         req.pair = rec.seq;
         this.emit("update", req);
@@ -147,7 +171,7 @@ export class Recorder extends EventEmitter {
       return;
     }
 
-    this.push({ dir, kind: "invalid", payload: msg });
+    this.push({ dir, kind: "invalid", payload: msg }, ts);
   }
 
   /** The request a notification travelling in `dir` belongs to, if any. */
@@ -222,8 +246,8 @@ export class Recorder extends EventEmitter {
     return this.messages[res.pair - first];
   }
 
-  private push(partial: Omit<Message, "seq" | "ts">): Message {
-    const msg: Message = { seq: ++this.seq, ts: Date.now(), ...partial };
+  private push(partial: Omit<Message, "seq" | "ts">, ts: number): Message {
+    const msg: Message = { seq: ++this.seq, ts, ...partial };
     this.messages.push(msg);
     if (this.messages.length > this.limit) {
       const dropped = this.messages.shift()!;
@@ -239,6 +263,22 @@ export class Recorder extends EventEmitter {
     this.emit("message", msg);
     return msg;
   }
+}
+
+/**
+ * Parse a JSONL recording (an export or a --log file) into a recorder.
+ * Blank lines are ignored; lines that aren't recorded messages are counted.
+ */
+export function loadRecording(text: string, recorder = new Recorder({ limit: Infinity })) {
+  let skipped = 0;
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line) continue;
+    let rec: unknown;
+    try { rec = JSON.parse(line); } catch { skipped++; continue; }
+    if (!recorder.replay(rec)) skipped++;
+  }
+  return { recorder, skipped };
 }
 
 function paramsOf(payload: unknown): Record<string, unknown> | undefined {

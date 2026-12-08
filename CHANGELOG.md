@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **`mcp-scope view <file.jsonl>`** opens an export or `--log` file in the UI. Every link is rebuilt from the recorded messages, with latency from the original timestamps, so recordings from 0.1 also get input-required, progress and Tools-view links.
+- **Open .jsonl** button and drag and drop on any open page. Back-links that a `--log` file can't contain (a request's response, retries, progress) are rebuilt from the forward links it does contain.
+- A **recorded** status pill for recordings.
+
 ## 0.2.0 — 2026-12-07
 
 Support for MCP protocol 2026-07-28, and a Tools view.
