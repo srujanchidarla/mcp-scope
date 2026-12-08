@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-08
+
+Replay a request against the live server.
 
 ### Added
 - **Replay a request.** In a live session, a host request can be sent to the server again from the detail pane, optionally with edited arguments. The response is recorded, shown next to the original response (marked *same* or *different*), and never forwarded to the host. A new `POST /api/replay` endpoint only accepts requests from the mcp-scope page itself. Replays are recorded with `replayOf` and survive `mcp-scope view`.
