@@ -1,6 +1,6 @@
 {
   "name": "mcp-scope",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "See every JSON-RPC message between your AI host (Claude Code, Cursor, VS Code, Claude Desktop) and any MCP server, live in your browser.",
   "type": "module",
   "bin": {

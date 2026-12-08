@@ -2,7 +2,7 @@
 
 **See every message between your AI host and an MCP server, live in your browser.**
 
-<!-- TODO: 15-second GIF here: Claude Code calls a tool, the timeline fills in, click a row, see request + response. -->
+![mcp-scope: a tool call's progress fills in live, a bad argument comes back as a tool error, and the Tools view shows calls, errors and latency per tool](https://raw.githubusercontent.com/srujanchidarla/mcp-scope/main/docs/demo.gif)
 
 When an agent's tool call goes wrong, you usually can't see what was actually sent. Was the tool called at all? With what arguments? Did the server error, or return `isError`? Did it time out? `mcp-scope` sits between the host (Claude Code, Cursor, VS Code, Claude Desktop, Windsurf…) and any stdio MCP server, passes every byte through unchanged, and shows the traffic as a live timeline.
 
