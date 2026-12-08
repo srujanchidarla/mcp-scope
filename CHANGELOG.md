@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-08
+
+View recordings, and the first release on npm.
 
 ### Added
 - **`mcp-scope view <file.jsonl>`** opens an export or `--log` file in the UI. Every link is rebuilt from the recorded messages, with latency from the original timestamps, so recordings from 0.1 also get input-required, progress and Tools-view links.
