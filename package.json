@@ -1,6 +1,6 @@
 {
-  "name": "mcp-scope",
-  "version": "0.3.0",
+  "name": "@srujanchidarla/mcp-scope",
+  "version": "0.3.1",
   "description": "See every JSON-RPC message between your AI host (Claude Code, Cursor, VS Code, Claude Desktop) and any MCP server, live in your browser.",
   "type": "module",
   "bin": {
@@ -12,6 +12,9 @@
     "LICENSE",
     "CHANGELOG.md"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsc && node -e \"require('fs').copyFileSync('src/ui.html','dist/ui.html')\"",
     "dev": "tsc --watch",

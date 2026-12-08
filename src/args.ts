@@ -21,8 +21,8 @@ Options
 Example
   Replace the server command in your host's MCP config:
     "command": "npx",
-    "args": ["-y", "mcp-scope", "--", "npx", "-y", "@modelcontextprotocol/server-everything"]
-  then run \`npx mcp-scope ls\` to find the UI.
+    "args": ["-y", "@srujanchidarla/mcp-scope", "--", "npx", "-y", "@modelcontextprotocol/server-everything"]
+  then run \`npx @srujanchidarla/mcp-scope ls\` to find the UI.
 `;
 
 export interface Options {
