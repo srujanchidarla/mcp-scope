@@ -16,6 +16,7 @@ When an agent's tool call goes wrong, you usually can't see what was actually se
 - **Protocol at a glance.** The negotiated protocol version is shown in the header, and the `--log` file path when one is set.
 - **Server stderr** in the same timeline, and still passed through to your host's logs.
 - **Filter, deep-link, export.** Filter by method, tool name or payload text; copy a `#123` link to a message; export the session as JSONL to attach to a bug report.
+- **Replay a request.** Select a host request in a live session and click **replay…** to send it to the server again, optionally with edited arguments. The new response appears next to the original, marked *same* or *different*. Fix a server, then replay the call that failed to confirm the fix. Replays never reach your host.
 - **Open recordings.** `mcp-scope view bug.jsonl` shows an export or `--log` file in the same timeline and Tools view, so whoever receives a bug report sees exactly what you saw. You can also drop a file on any open mcp-scope page, or use **Open .jsonl**.
 - **Zero dependencies.** Only Node built-ins, so `npx` starts it instantly. The UI binds to `127.0.0.1` and rejects non-localhost `Host` headers.
 
@@ -102,6 +103,15 @@ args = ["-y", "@srujanchidarla/mcp-scope", "--", "npx", "-y", "@modelcontextprot
 
 **Already have `env` or `cwd` set for the server?** Keep them as they are. `mcp-scope` passes its environment and working directory to the wrapped server unchanged.
 
+## Replaying a request
+
+In a live session, select a request your host sent (a `tools/call`, `resources/read`, `prompts/get`…) and click **replay…**. For `tools/call` and `prompts/get` you can edit the arguments first. **Send to server** sends a real request, so a tool with side effects runs again.
+
+- The replay goes to the same server process, between the host's messages, with its own id (`mcp-scope-replay-N`). Its response is recorded but **not forwarded to the host**, and `_meta.progressToken` is dropped, so the host never sees anything it didn't ask for.
+- The replay's detail shows the original response, marked *same* or *different* (ignoring `_meta`), and the original lists all its replays.
+- Session setup (`initialize`, `server/discover`, `subscriptions/listen`, `ping`) can't be replayed, and recordings can't be replayed at all.
+- Replay is only accepted from the mcp-scope page itself (its `Origin`, with a JSON body), so other sites open in your browser can't trigger it.
+
 ## Viewing a recording
 
 Export a session from the UI (**Export .jsonl**), or record one with `--log`, then open it later, on any machine:
@@ -158,7 +168,7 @@ Traffic often contains file contents, API responses and tokens. `mcp-scope` neve
 
 - [ ] Streamable HTTP transport (as a reverse proxy)
 - [ ] One dashboard for all running sessions
-- [ ] Replay a recorded request against the server
+- [x] Replay a recorded request against the server
 - [x] Open an exported `.jsonl` in the UI offline
 - [x] Tools tab: schemas from `tools/list`, call counts and error rates per tool
 
