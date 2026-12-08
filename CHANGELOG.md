@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1 — 2026-12-08
+
+- Published to npm as **`@srujanchidarla/mcp-scope`**: npm doesn't allow the unscoped name because it is too close to an existing `mcpscope` package. The installed command is still `mcp-scope`. README and `--help` use the new name.
+
 ## 0.3.0 — 2026-12-08
 
 View recordings, and the first release on npm.

@@ -21,17 +21,17 @@ When an agent's tool call goes wrong, you usually can't see what was actually se
 
 ## Quick start
 
-Put `npx -y mcp-scope --` in front of the server command, then open the URL it prints (or run `npx mcp-scope ls`):
+Put `npx -y @srujanchidarla/mcp-scope --` in front of the server command (the package is scoped because npm reserves names close to an existing `mcpscope`; the command it installs is still `mcp-scope`), then open the URL it prints (or run `npx @srujanchidarla/mcp-scope ls`):
 
 ```bash
-npx -y mcp-scope -- npx -y @modelcontextprotocol/server-everything
+npx -y @srujanchidarla/mcp-scope -- npx -y @modelcontextprotocol/server-everything
 # mcp-scope: server-everything → http://localhost:7337
 ```
 
 Hosts start MCP servers in the background, so you won't see that line. Run this to find the UI:
 
 ```bash
-npx mcp-scope ls
+npx @srujanchidarla/mcp-scope ls
 # server-everything  http://localhost:7337  pid 4120  3m  npx -y @modelcontextprotocol/server-everything
 # github             http://localhost:7338  pid 4121  3m  npx -y @modelcontextprotocol/server-github
 ```
@@ -45,7 +45,7 @@ In each example, the server you already had is `npx -y @modelcontextprotocol/ser
 ### Claude Code
 
 ```bash
-claude mcp add everything -- npx -y mcp-scope -- npx -y @modelcontextprotocol/server-everything
+claude mcp add everything -- npx -y @srujanchidarla/mcp-scope -- npx -y @modelcontextprotocol/server-everything
 ```
 
 ### Cursor: `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global)
@@ -55,7 +55,7 @@ claude mcp add everything -- npx -y mcp-scope -- npx -y @modelcontextprotocol/se
   "mcpServers": {
     "everything": {
       "command": "npx",
-      "args": ["-y", "mcp-scope", "--", "npx", "-y", "@modelcontextprotocol/server-everything"]
+      "args": ["-y", "@srujanchidarla/mcp-scope", "--", "npx", "-y", "@modelcontextprotocol/server-everything"]
     }
   }
 }
@@ -69,7 +69,7 @@ claude mcp add everything -- npx -y mcp-scope -- npx -y @modelcontextprotocol/se
     "everything": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "mcp-scope", "--", "npx", "-y", "@modelcontextprotocol/server-everything"]
+      "args": ["-y", "@srujanchidarla/mcp-scope", "--", "npx", "-y", "@modelcontextprotocol/server-everything"]
     }
   }
 }
@@ -82,7 +82,7 @@ claude mcp add everything -- npx -y mcp-scope -- npx -y @modelcontextprotocol/se
   "mcpServers": {
     "everything": {
       "command": "npx",
-      "args": ["-y", "mcp-scope", "--", "npx", "-y", "@modelcontextprotocol/server-everything"]
+      "args": ["-y", "@srujanchidarla/mcp-scope", "--", "npx", "-y", "@modelcontextprotocol/server-everything"]
     }
   }
 }
@@ -97,7 +97,7 @@ The same `command` / `args` shape as Cursor above.
 ```toml
 [mcp_servers.everything]
 command = "npx"
-args = ["-y", "mcp-scope", "--", "npx", "-y", "@modelcontextprotocol/server-everything"]
+args = ["-y", "@srujanchidarla/mcp-scope", "--", "npx", "-y", "@modelcontextprotocol/server-everything"]
 ```
 
 **Already have `env` or `cwd` set for the server?** Keep them as they are. `mcp-scope` passes its environment and working directory to the wrapped server unchanged.
@@ -107,7 +107,7 @@ args = ["-y", "mcp-scope", "--", "npx", "-y", "@modelcontextprotocol/server-ever
 Export a session from the UI (**Export .jsonl**), or record one with `--log`, then open it later, on any machine:
 
 ```bash
-npx mcp-scope view mcp-scope-server-everything-2026-12-07.jsonl
+npx @srujanchidarla/mcp-scope view mcp-scope-server-everything-2026-12-07.jsonl
 # mcp-scope: 54 messages from mcp-scope-server-everything-2026-12-07.jsonl → http://localhost:7337
 ```
 
