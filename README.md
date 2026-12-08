@@ -172,6 +172,10 @@ Traffic often contains file contents, API responses and tokens. `mcp-scope` neve
 - [x] Open an exported `.jsonl` in the UI offline
 - [x] Tools tab: schemas from `tools/list`, call counts and error rates per tool
 
+## How it works, in depth
+
+[docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) explains the whole design: how messages flow through the proxy, how the recorder pairs and links them (including 2026-07-28 round trips and progress), how replay stays invisible to the host, the security model, the tests, and how the project was built and released.
+
 ## Development
 
 ```bash
