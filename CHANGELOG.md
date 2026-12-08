@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Replay a request.** In a live session, a host request can be sent to the server again from the detail pane, optionally with edited arguments. The response is recorded, shown next to the original response (marked *same* or *different*), and never forwarded to the host. A new `POST /api/replay` endpoint only accepts requests from the mcp-scope page itself. Replays are recorded with `replayOf` and survive `mcp-scope view`.
+
+### Changed
+- Server output is forwarded to the host one complete line at a time (still byte for byte), so replay responses can be held back.
+
 ## 0.3.1 — 2026-12-08
 
 - Published to npm as **`@srujanchidarla/mcp-scope`**: npm doesn't allow the unscoped name because it is too close to an existing `mcpscope` package. The installed command is still `mcp-scope`. README and `--help` use the new name.

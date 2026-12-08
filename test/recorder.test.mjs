@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Recorder, lineSplitter, loadRecording } from "../dist/recorder.js";
 import { guessName, parseArgs } from "../dist/args.js";
+import { replayParams, replayRefusal } from "../dist/server.js";
 
 test("classifies requests, responses, errors and notifications, and pairs them", () => {
   const r = new Recorder();
@@ -136,6 +137,29 @@ test("loadRecording replays a file with its timestamps and re-derives every link
   assert.equal(retry.continues, asked.seq);
   assert.equal(err.kind, "stderr");
   assert.equal(invalid.kind, "invalid");
+});
+
+test("loadRecording keeps replays linked to their original across renumbering", () => {
+  const rows = [
+    { seq: 10, ts: 1, dir: "in", kind: "request", payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "e" } } },
+    { seq: 11, ts: 2, dir: "out", kind: "response", payload: { jsonrpc: "2.0", id: 1, result: {} } },
+    { seq: 12, ts: 3, dir: "in", kind: "request", replayOf: 10, payload: { jsonrpc: "2.0", id: "mcp-scope-replay-1", method: "tools/call", params: { name: "e" } } },
+  ];
+  const { recorder } = loadRecording(rows.map((r) => JSON.stringify(r)).join("\n"));
+  const [orig, , replay] = recorder.messages;
+  assert.equal(replay.replayOf, orig.seq);
+  assert.equal(orig.seq, 1, "renumbered from 1");
+});
+
+test("replayParams swaps arguments and drops the progress token", () => {
+  const original = { kind: "request", dir: "in", method: "tools/call", payload: { params: { name: "e", arguments: { a: 1 }, _meta: { progressToken: 5 } } } };
+  assert.deepEqual(replayParams(original, { a: 2 }), { name: "e", arguments: { a: 2 } });
+  assert.deepEqual(original.payload.params.arguments, { a: 1 }, "original untouched");
+  const kept = { ...original, payload: { params: { name: "e", _meta: { progressToken: 1, "io.modelcontextprotocol/protocolVersion": "2026-07-28" } } } };
+  assert.deepEqual(replayParams(kept, undefined), { name: "e", _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } });
+  assert.equal(replayRefusal({ kind: "request", dir: "in", method: "initialize" }), "initialize can't be replayed");
+  assert.equal(replayRefusal({ kind: "response", dir: "out", method: "tools/call" }), "only requests from the host can be replayed");
+  assert.equal(replayRefusal(original), null);
 });
 
 test("records batches element by element and flags non-JSON lines", () => {

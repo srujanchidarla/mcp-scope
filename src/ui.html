@@ -49,6 +49,17 @@
   .num.zero, .m.zero { color: var(--faint); }
   .m .unl { color: var(--warn); font-size: 11px; }
   .desc { white-space: pre-wrap; margin: 0 0 18px; color: var(--text); }
+  .m .rep, .meta .rep { color: var(--in); }
+  .replay { background: var(--panel); border: 1px solid color-mix(in srgb, var(--in) 45%, var(--line)); border-radius: 8px;
+    padding: 12px 14px; margin-bottom: 18px; }
+  .replay p { margin: 0 0 8px; color: var(--dim); font-size: 12px; }
+  .replay textarea { width: 100%; min-height: 110px; background: var(--bg); color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 8px 10px; font: 12px/1.5 var(--mono); resize: vertical; }
+  .replay textarea:focus { outline: none; border-color: var(--in); }
+  .replay .acts { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+  .replay .acts .go { background: color-mix(in srgb, var(--in) 25%, var(--row)); border-color: color-mix(in srgb, var(--in) 50%, var(--line)); }
+  .replay .msg { font-size: 12px; } .replay .msg.err { color: var(--err); }
+  .same { color: var(--out); } .diff { color: var(--warn); }
 
   .bar { display: flex; align-items: center; gap: 10px; padding: 8px 16px;
     border-bottom: 1px solid var(--line); flex-wrap: wrap; }
@@ -156,6 +167,9 @@
   let view = "timeline";        // or "tools"
   let selectedTool = null;
   let protocol = null;          // negotiated protocol version, once seen
+  let live = false;             // a running server we can replay against (not a recording)
+  let replayOpen = null;        // seq of the request whose replay editor is open
+  let selectAfterReplay = null; // seq of a replay to select once it arrives
 
   // ---- helpers ------------------------------------------------------------
   const pad = (n, w = 2) => String(n).padStart(w, "0");
@@ -274,6 +288,7 @@
     const sub = subject(m);
     if (sub && m.kind !== "stderr") { mm.append(el("span", "sub", " · " + sub)); }
     if (m.continues) mm.append(el("span", "retry", " ↻ with input"));
+    if (m.replayOf) mm.append(el("span", "rep", " ↺ replay"));
     r.append(mm);
     r.append(kindCell(m));
     r.title = m.kind;
@@ -371,7 +386,7 @@
 
     const meta = el("div", "meta");
     meta.append(el("span", null, fmtTime(m.ts)));
-    meta.append(el("span", null, m.dir === "in" ? "host → server" : m.dir === "out" ? "server → host" : "server stderr"));
+    meta.append(el("span", null, m.replayOf ? "mcp-scope → server" : m.dir === "in" ? "host → server" : m.dir === "out" ? "server → host" : "server stderr"));
     meta.append(el("span", null, m.kind));
     if (m.id != null) meta.append(el("span", null, "id " + m.id));
     const lat = res && res.latencyMs;
@@ -380,6 +395,10 @@
     const asks = res && inputReqs(res);
     if (asks) meta.append(el("span", "ask", "input required: " + (describeAsks(asks) || "nothing named")));
     if (req && req.continues) meta.append(el("span", "ask", "retry with input"));
+    if (req && req.replayOf) {
+      const o = bySeq.get(req.replayOf);
+      meta.append(el("span", "rep", "replay of " + (o ? "#" + o.id : "seq " + req.replayOf) + " · not sent to the host"));
+    }
     if (m.kind === "notification" && m.parent) {
       const pr = bySeq.get(m.parent);
       if (pr) meta.append(el("span", null, "for " + pr.method + (pr.id != null ? " #" + pr.id : "")));
@@ -391,9 +410,13 @@
       // An earlier round asked for the input this request carries: show that first.
       const asked = req.continues && bySeq.get(req.continues);
       if (asked) block("Input requested (earlier round)", asked);
-      block(req.continues ? "Request (retry with input)" : "Request", req);
+      if (replayOpen === req.seq) replayEditor(req);
+      block(req.continues ? "Request (retry with input)" : req.replayOf ? "Request (replay)" : "Request", req,
+        canReplay(req) && replayOpen !== req.seq ? [replayButton(req)] : []);
       kids(req);
       if (res) block(res.kind === "error" ? "Error response" : asks ? "Response · input required" : "Response", res);
+      if (req.replayOf) compareWithOriginal(req, res);
+      replaysOf(req);
       const retry = res && res.continuedBy && bySeq.get(res.continuedBy);
       if (retry) block("Retried with input", retry);
       else if (asks) detail.append(el("div", "meta", "The caller hasn't retried with input yet."));
@@ -425,9 +448,10 @@
     detail.append(b);
   }
 
-  function block(title, m) {
+  function block(title, m, extra = []) {
     const b = el("div", "block");
     const h = el("h3", null, title + " ");
+    for (const x of extra) h.append(x);
     const copy = el("button", null, "copy");
     const text = typeof m.payload === "string" ? m.payload : JSON.stringify(m.payload, null, 2);
     copy.onclick = () => navigator.clipboard.writeText(text).then(() => { copy.textContent = "copied"; setTimeout(() => copy.textContent = "copy", 1200); });
@@ -440,6 +464,103 @@
     const pre = el("pre");
     pre.innerHTML = typeof m.payload === "string" ? esc(m.payload) : highlightFolded(m.payload);
     b.append(h, pre);
+    detail.append(b);
+  }
+
+  // ---- replay -------------------------------------------------------------
+  const NOT_REPLAYABLE = new Set(["initialize", "server/discover", "subscriptions/listen", "ping"]);
+  const canReplay = (m) => live && m.kind === "request" && m.dir === "in" && m.method && !NOT_REPLAYABLE.has(m.method);
+  /** Methods whose params.arguments can be edited before replaying. */
+  const editable = (m) => m.method === "tools/call" || m.method === "prompts/get";
+
+  function replayButton(req) {
+    const b = el("button", null, "replay…");
+    b.title = "Send this request to the server again";
+    b.onclick = () => { replayOpen = req.seq; renderDetail(); };
+    return b;
+  }
+
+  function replayEditor(req) {
+    const box = el("div", "replay");
+    const what = req.method + (subject(req) ? " · " + subject(req) : "");
+    box.append(el("p", null, "Sends a real " + what + " to the server again. The response is recorded here and is not passed to your AI host."));
+    let ta = null;
+    if (editable(req)) {
+      const args = (req.payload.params && req.payload.params.arguments) || {};
+      ta = el("textarea");
+      ta.value = JSON.stringify(args, null, 2);
+      ta.spellcheck = false;
+      box.append(el("p", null, "Arguments (edit to try different input):"), ta);
+    }
+    const acts = el("div", "acts");
+    const go = el("button", "go", "Send to server");
+    const cancel = el("button", null, "Cancel");
+    const msg = el("span", "msg");
+    acts.append(go, cancel, msg);
+    box.append(acts);
+    cancel.onclick = () => { replayOpen = null; renderDetail(); };
+    go.onclick = () => {
+      const body = { seq: req.seq };
+      if (ta) {
+        try {
+          const v = JSON.parse(ta.value);
+          if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("arguments must be a JSON object");
+          body.arguments = v;
+        } catch (e) { msg.className = "msg err"; msg.textContent = e.message; return; }
+      }
+      go.disabled = true; msg.className = "msg"; msg.textContent = "sending…";
+      fetch("/api/replay", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+        .then((r) => r.json().then((j) => ({ ok: r.ok, j })))
+        .then(({ ok, j }) => {
+          if (!ok) throw new Error(j.error || "replay failed");
+          replayOpen = null;
+          if (bySeq.has(j.seq)) { select(j.seq); scrollTo(j.seq); } else selectAfterReplay = j.seq;
+        })
+        .catch((e) => { go.disabled = false; msg.className = "msg err"; msg.textContent = e.message; });
+    };
+    detail.append(box);
+    if (ta) ta.focus();
+  }
+
+  /** The result or error without _meta, for comparing two responses. */
+  const outcome = (res) => {
+    if (!res || !res.payload) return null;
+    const strip = (v) => Array.isArray(v) ? v.map(strip) : v && typeof v === "object"
+      ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "_meta").map(([k, x]) => [k, strip(x)])) : v;
+    return JSON.stringify(strip("error" in res.payload ? { error: res.payload.error } : { result: res.payload.result }));
+  };
+
+  function compareWithOriginal(req, res) {
+    const orig = bySeq.get(req.replayOf);
+    const origRes = orig && orig.pair && bySeq.get(orig.pair);
+    if (!origRes) return;
+    const title = "Original response";
+    if (res) {
+      const same = outcome(res) === outcome(origRes);
+      block(title, origRes, [el("span", same ? "same" : "diff", same ? "same as the replay  " : "differs from the replay  ")]);
+    } else block(title, origRes);
+  }
+
+  function replaysOf(req) {
+    const rs = order.map((s) => bySeq.get(s)).filter((m) => m.replayOf === req.seq);
+    if (!rs.length) return;
+    const b = el("div", "block");
+    b.append(el("h3", null, "Replays (" + rs.length + ")"));
+    const box = el("div", "kids");
+    const base = req.pair && outcome(bySeq.get(req.pair));
+    for (const r of rs) {
+      const res = r.pair && bySeq.get(r.pair);
+      const row = el("div", "kid");
+      row.append(el("span", "t", fmtTime(r.ts).slice(0, 8)));
+      const args = r.payload.params && r.payload.params.arguments;
+      row.append(el("span", null, args ? JSON.stringify(args) : r.method));
+      const st = !res ? el("span", "v", "waiting…")
+        : el("span", outcome(res) === base ? "same" : "diff", (outcome(res) === base ? "same" : "different") + " · " + fmtMs(res.latencyMs));
+      row.append(st);
+      row.onclick = () => { select(r.seq); scrollTo(r.seq); };
+      box.append(row);
+    }
+    b.append(box);
     detail.append(b);
   }
 
@@ -489,6 +610,7 @@
     $("cmd").title = meta.command;
     document.title = "mcp-scope · " + meta.name;
     const st = $("status");
+    live = meta.status === "running";
     if (meta.status === "running") { st.className = "pill running"; st.textContent = "running"; }
     else if (meta.status === "recorded") { st.className = "pill recorded"; st.textContent = "recorded"; st.title = "A recording, not a live server"; }
     else { st.className = "pill exited"; st.textContent = "exited" + (meta.exitCode != null ? " (" + meta.exitCode + ")" : ""); }
@@ -513,7 +635,8 @@
     for (const s of order) {
       if (s <= hiddenBefore) continue;
       const m = bySeq.get(s);
-      if (m.kind !== "request" || m.method !== "tools/call" || m.continues) continue;
+      // Replays are mcp-scope's own calls, not the host's, so they don't count here.
+      if (m.kind !== "request" || m.method !== "tools/call" || m.continues || m.replayOf) continue;
       const name = m.payload && m.payload.params && m.payload.params.name;
       if (typeof name !== "string") continue;
       // Follow input_required retries to the final response.
@@ -653,6 +776,7 @@
       noteProtocol(m);
       append(m); queueStats();
       if (view === "tools") return;
+      if (selectAfterReplay === m.seq) { selectAfterReplay = null; select(m.seq); scrollTo(m.seq); }
       const sel = bySeq.get(selected);
       if (m.parent && sel && anchorOf(sel) === m.parent) { renderDetail(); markSelection(); }
     });
@@ -663,6 +787,8 @@
       // The detail pane also shows the selected message's partner, so redraw when that changes.
       const sel = bySeq.get(selected);
       if (sel && (selected === m.seq || sel.pair === m.seq)) renderDetail();
+      // A replay's response arriving changes the "Replays" list of the original.
+      else if (sel && m.replayOf != null && anchorOf(sel) === m.replayOf) renderDetail();
     });
     es.onerror = () => {
       const st = $("status");
@@ -698,6 +824,7 @@
       hiddenBefore = 0; selected = null; selectedTool = null; protocol = null; $("proto").hidden = true;
       for (const s of order) noteProtocol(bySeq.get(s));
       $("logf").hidden = true;
+      replayOpen = null;
       setMeta({ name: file.name.replace(/\.(jsonl|ndjson|json|log)$/i, ""), command: file.name + (skipped ? "  (" + skipped + " lines skipped)" : ""), status: "recorded" });
       // The server's export is the live session, not this file.
       $("export").hidden = true;

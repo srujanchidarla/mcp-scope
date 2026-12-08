@@ -5,7 +5,7 @@ import { basename, resolve } from "node:path";
 import { guessName, parseArgs, quote, HELP, type ViewOptions } from "./args.js";
 import { startProxy } from "./proxy.js";
 import { Recorder, loadRecording, type Message } from "./recorder.js";
-import { startUiServer } from "./server.js";
+import { startUiServer, type ReplayFn } from "./server.js";
 import { listSessions, registerSession } from "./sessions.js";
 
 function version(): string {
@@ -89,18 +89,28 @@ async function main() {
   // Start the server first so no early traffic (initialize) is missed by the
   // UI, but don't let a UI failure stop the host from talking to its server.
   let ui: Awaited<ReturnType<typeof startUiServer>> | undefined;
+  // The proxy starts after the UI server, so the replay hook is filled in then.
+  const replay: { fn?: ReplayFn } = {};
   try {
     ui = await startUiServer(
       recorder,
       { name, command: commandLine, startedAt, status: "running", ...(opts.log ? { logFile: resolve(opts.log) } : {}) },
       opts.port,
+      {
+        replay: (request, replayOf) => {
+          if (!replay.fn) throw new Error("the server hasn't started yet");
+          return replay.fn(request, replayOf);
+        },
+      },
     );
     ui.server.unref();
   } catch (e) {
     process.stderr.write(`mcp-scope: UI disabled: ${(e as Error).message}\n`);
   }
 
-  const child = startProxy({ command: opts.command, args: opts.args, recorder });
+  const proxy = startProxy({ command: opts.command, args: opts.args, recorder });
+  const child = proxy.child;
+  replay.fn = proxy.inject;
 
   const unregister = ui
     ? registerSession({ pid: process.pid, name, command: commandLine, url: ui.url, startedAt })

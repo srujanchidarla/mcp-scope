@@ -37,7 +37,7 @@ function startScope() {
     return responses.find(pred);
   };
   const send = (msg) => child.stdin.write(JSON.stringify(msg) + "\n");
-  return { child, home, logFile, send, waitFor, urlReady, stderr: () => stderr };
+  return { child, home, logFile, send, waitFor, urlReady, stderr: () => stderr, responses: () => responses };
 }
 
 test("passes traffic through untouched and records it for the UI", { timeout: 20000 }, async (t) => {
@@ -153,6 +153,9 @@ test("view serves a recording: a --log file re-opened after the session ends", {
   const { meta, messages } = await (await fetch(url + "/api/messages")).json();
   assert.equal(meta.status, "recorded");
   assert.equal(meta.name, "traffic");
+  const refused = await fetch(url + "/api/replay", { method: "POST", headers: { "content-type": "application/json", origin: url },
+    body: JSON.stringify({ seq: 1 }) });
+  assert.equal(refused.status, 409, "recordings can't be replayed");
   const call = messages.find((m) => m.kind === "request" && m.id === 2);
   assert.deepEqual(messages.filter((m) => m.method === "notifications/progress").map((m) => m.parent), [call.seq, call.seq]);
   assert.ok(messages.some((m) => m.kind === "response" && m.method === "initialize"));
@@ -174,4 +177,57 @@ test("view fails cleanly on a missing or empty file", { timeout: 20000 }, async 
   const none = await run(empty);
   assert.equal(none.code, 2);
   assert.match(none.err, /no recorded messages/);
+});
+
+test("replay sends a request to the server without the host ever seeing its response", { timeout: 20000 }, async (t) => {
+  const scope = startScope();
+  t.after(() => scope.child.kill());
+  const url = await scope.urlReady;
+  const origin = url;
+  const post = (body, headers = {}) => fetch(url + "/api/replay", {
+    method: "POST",
+    headers: { "content-type": "application/json", origin, ...headers },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+
+  scope.send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } } });
+  scope.send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "echo", arguments: { x: 1 }, _meta: { progressToken: "host-token" } } });
+  await scope.waitFor((m) => m.id === 2);
+  const { messages } = await (await fetch(url + "/api/messages")).json();
+  const original = messages.find((m) => m.kind === "request" && m.id === 2);
+  const init = messages.find((m) => m.kind === "request" && m.method === "initialize");
+
+  // Refused: another site's page, a non-JSON body, setup requests, bad input.
+  assert.equal((await post({ seq: original.seq }, { origin: "https://evil.example" })).status, 403);
+  assert.equal((await post({ seq: original.seq }, { "content-type": "text/plain" })).status, 415);
+  assert.equal((await post({ seq: init.seq })).status, 400);
+  assert.equal((await post({ seq: 99999 })).status, 400);
+  assert.equal((await post({ seq: original.seq, arguments: [1] })).status, 400);
+
+  // Replay with new arguments while the host is halfway through writing a message.
+  const half = JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "echo", arguments: { host: true } } });
+  scope.child.stdin.write(half.slice(0, 20));
+  const res = await post({ seq: original.seq, arguments: { x: 2 } });
+  assert.equal(res.status, 200);
+  const { seq, id } = await res.json();
+  assert.match(id, /^mcp-scope-replay-/);
+  await new Promise((r) => setTimeout(r, 150));
+  scope.child.stdin.write(half.slice(20) + "\n");
+  const hostReply = await scope.waitFor((m) => m.id === 3);
+  assert.equal(hostReply.result.content[0].text, '{"host":true}', "the host's own message arrived intact");
+
+  // The replay was answered, recorded and linked, but never written to the host.
+  let rec;
+  for (let i = 0; i < 50 && !rec?.pair; i++) {
+    rec = (await (await fetch(url + "/api/messages")).json()).messages.find((m) => m.seq === seq);
+    if (!rec?.pair) await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(rec.replayOf, original.seq);
+  assert.equal(rec.payload.params._meta, undefined, "progressToken is not replayed");
+  const all = (await (await fetch(url + "/api/messages")).json()).messages;
+  const answer = all.find((m) => m.seq === rec.pair);
+  assert.equal(answer.payload.result.content[0].text, '{"x":2}');
+  await new Promise((r) => setTimeout(r, 100));
+  const leaked = scope.responses().filter((m) => typeof m.id === "string" && m.id.startsWith("mcp-scope-replay-"));
+  assert.deepEqual(leaked, [], "no replay response reached the host");
 });

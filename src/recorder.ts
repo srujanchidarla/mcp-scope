@@ -43,6 +43,8 @@ export interface Message {
   children?: number;
   /** For a request: the latest progress reported for it. */
   progress?: { progress: number; total?: number; message?: string };
+  /** For a request mcp-scope sent itself (a replay): seq of the request it repeats. */
+  replayOf?: number;
 }
 
 export interface RecorderOptions {
@@ -105,6 +107,29 @@ export class Recorder extends EventEmitter {
   replay(record: unknown): boolean {
     if (!record || typeof record !== "object") return false;
     const r = record as Partial<Message>;
+    // A replayed request refers to the original by seq; seqs are renumbered here.
+    if (r.kind === "request" && typeof r.replayOf === "number" && (r.dir === "in" || r.dir === "out")) {
+      const original = this.seqMap.get(r.replayOf);
+      const ts = typeof r.ts === "number" && Number.isFinite(r.ts) ? r.ts : Date.now();
+      const rec = this.rpc(r.dir, r.payload, ts, original !== undefined ? { replayOf: original } : {});
+      if (rec && typeof r.seq === "number") this.seqMap.set(r.seq, rec.seq);
+      return true;
+    }
+    const before = this.seq;
+    const ok = this.replayOne(r);
+    if (ok && typeof r.seq === "number" && this.seq > before) this.seqMap.set(r.seq, this.seq);
+    return ok;
+  }
+
+  /** Record a request mcp-scope itself sends to the server (see Proxy.inject). */
+  inject(dir: Direction, msg: object, replayOf: number): Message {
+    return this.rpc(dir, msg, Date.now(), { replayOf })!;
+  }
+
+  /** Recorded seq → seq in this recorder, while loading a recording. */
+  private readonly seqMap = new Map<number, number>();
+
+  private replayOne(r: Partial<Message>): boolean {
     const ts = typeof r.ts === "number" && Number.isFinite(r.ts) ? r.ts : Date.now();
     if (r.dir === "stderr") {
       if (typeof r.payload !== "string") return false;
@@ -117,10 +142,9 @@ export class Recorder extends EventEmitter {
     return true;
   }
 
-  private rpc(dir: Direction, msg: unknown, ts: number): void {
+  private rpc(dir: Direction, msg: unknown, ts: number, extra: Partial<Message> = {}): Message | undefined {
     if (!msg || typeof msg !== "object") {
-      this.push({ dir, kind: "invalid", payload: msg }, ts);
-      return;
+      return this.push({ dir, kind: "invalid", payload: msg }, ts);
     }
     const m = msg as Record<string, unknown>;
     const hasId = "id" in m;
@@ -131,14 +155,14 @@ export class Recorder extends EventEmitter {
         const parent = this.parentOf(dir, m.method, msg);
         const rec = this.push({ dir, kind: "notification", method: m.method, payload: msg, parent: parent?.seq }, ts);
         if (parent) this.adopt(parent, rec);
-        return;
+        return rec;
       }
-      const rec = this.push({ dir, kind: "request", method: m.method, id, payload: msg }, ts);
+      const rec = this.push({ dir, kind: "request", method: m.method, id, payload: msg, ...extra }, ts);
       this.pending.set(`${dir}:${String(id)}`, rec);
       const token = progressToken(rec);
       if (token !== undefined) this.byProgressToken.set(`${dir}:${token}`, rec);
       this.linkRetry(rec);
-      return;
+      return rec;
     }
 
     if (hasId && ("result" in m || "error" in m)) {
@@ -168,10 +192,10 @@ export class Recorder extends EventEmitter {
         this.emit("update", req);
       }
       if (req && inputRequests(rec)) this.awaitingInput.push(rec);
-      return;
+      return rec;
     }
 
-    this.push({ dir, kind: "invalid", payload: msg }, ts);
+    return this.push({ dir, kind: "invalid", payload: msg }, ts);
   }
 
   /** The request a notification travelling in `dir` belongs to, if any. */
