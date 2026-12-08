@@ -1,6 +1,6 @@
 # mcp-scope: what it is, how it works, and why it's built this way
 
-This guide covers the whole project: what problem it solves, how to use it, how every part works inside, why each design decision was made, and how it was built and released. Read it once from top to bottom. After that, the [FAQ](#14-faq-questions-people-will-ask-you) at the end has short answers to the questions people usually ask.
+This guide covers the whole project: what problem it solves, how to use it, how every part works inside, why each design decision was made, and how it was built and released. It's meant for contributors and for anyone curious about the internals. For a quick answer, the [FAQ](#14-faq-questions-people-will-ask-you) at the end covers the questions people usually ask.
 
 ---
 
@@ -554,7 +554,7 @@ Re-send a request with edited arguments and compare the result with the original
 3. Open a **pull request** with a summary and how it was tested.
 4. **CI** runs `npm test` on 9 OS × Node combinations; merge only when all 9 are green.
 5. For a release: bump the version in `package.json`, move the CHANGELOG's "Unreleased" section to the new version, merge, **tag** (`v0.4.0`), and create a **GitHub release** with the changelog section.
-6. `npm publish` (you, because it needs your login and two-factor authentication).
+6. `npm publish` by the maintainer (it needs their npm login and two-factor authentication).
 
 ### Package details
 
@@ -562,11 +562,6 @@ Re-send a request with edited arguments and compare the result with the original
 - **`prepublishOnly` runs the full test suite**, so a broken build can't be published.
 - The README links the GIF by **absolute URL** (`raw.githubusercontent.com/…`), so it shows on the npm page even though the GIF isn't in the package.
 - **Versioning:** new features bump the middle number (0.**3**.0 → 0.**4**.0); fixes and renames bump the last (0.3.**0** → 0.3.**1**). npm never lets you republish an existing version number.
-
-### Your local setup
-
-- `/opt/homebrew/bin/mcp-scope` points to this repo's `dist/` (an `npm link`-style install), so `npm run build` updates your global command.
-- `~/Projects/mcp-scope-test/.mcp.json` uses the **published** package, like a real user would.
 
 ---
 
