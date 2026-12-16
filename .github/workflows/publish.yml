@@ -1,0 +1,35 @@
+# Mirrors each release to GitHub Packages, so it's listed on the repo and profile.
+# npmjs.com stays the main registry; that publish is done by hand (it needs 2FA).
+# The registry is set here and not in package.json's publishConfig, because there
+# it would also redirect the manual `npm publish` away from npmjs.com.
+name: Publish to GitHub Packages
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to publish, e.g. v0.4.0
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ inputs.tag || github.event.release.tag_name }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          registry-url: https://npm.pkg.github.com
+          scope: "@srujanchidarla"
+      - run: npm ci
+      # prepublishOnly builds and runs the tests first
+      - run: npm publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
